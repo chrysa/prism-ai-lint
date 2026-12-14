@@ -185,7 +185,7 @@ Tune generation in `.prism-ai-lint.toml` `[generate]` section: which skills/agen
 
 **Hooks**: event names, handler types, missing scripts, script permissions, gating scripts (must exit 2), `mcp__server` matchers that match nothing.
 
-**Instructions**: size (200-line target), `@imports` (missing, circular, external), `AGENTS.md` import rules, auto-memory `MEMORY.md` size.
+**Instructions**: size (200-line target), `@imports` (missing, circular, external), `AGENTS.md` import rules, `CLAUDE.md` and `AGENTS.md` holding the same lines with no import between them (`INSTR_CROSS_TOOL_COPY`), auto-memory `MEMORY.md` size.
 
 **MCP**: shape, command/args, secrets replaced by `${VAR}`, server count.
 
