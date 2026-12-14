@@ -740,6 +740,10 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
         "Imports recurse at most four hops; deeper files are not loaded.",
         DOCS + "memory#import-additional-files",
     ),
+    "IMPORT_CYCLE": (
+        "Files that import each other load nothing new on the way back: the loop only hides which file owns the text.",
+        DOCS + "memory#import-additional-files",
+    ),
     "IMPORT_EXTERNAL": (
         "Imports outside the working directory need a one-time approval dialog.",
         DOCS + "memory#import-additional-files",
