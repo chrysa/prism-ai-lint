@@ -51,6 +51,7 @@ portable = true
 max_listing_chars = 1536
 portable_description_chars = 1024
 max_lines = 500
+disclosure_lines = 200
 name_pattern = "^[a-z0-9][a-z0-9-]{0,63}$"
 gate_side_effects = true
 side_effect_words = ["deploy", "release", "publish", "push", "send", "delete", "drop", "destroy", "migrate", "rollback", "merge"]

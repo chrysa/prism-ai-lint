@@ -398,6 +398,7 @@ DEFAULT_POLICY: dict[str, Any] = {
         "max_listing_chars": 1536,  # description + when_to_use truncation in the listing
         "portable_description_chars": 1024,
         "max_lines": 500,
+        "disclosure_lines": 200,  # past this, a SKILL.md with no supporting file loads everything at once
         "name_pattern": r"^[a-z0-9][a-z0-9-]{0,63}$",
         "gate_side_effects": True,  # add disable-model-invocation to deploy/release/... skills
         "side_effect_words": [
@@ -863,6 +864,10 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
     "SKILL_DESCRIPTION": (
         "The description decides when the skill triggers; key use case first.",
         DOCS + "skills#frontmatter-reference",
+    ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "A skill loads SKILL.md whole when invoked; supporting files load only when the task needs them.",
+        DOCS + "skills",
     ),
     "SKILL_LONG": (
         "Keep SKILL.md under 500 lines; move reference material to supporting files.",
@@ -5242,6 +5247,11 @@ BRIEF_FR = {
         "descriptions de skills trop longues (relues à chaque tour)",
         "-i propose une version courte",
     ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "tokens",
+        "skills longs sans fichier annexe",
+        "déplacer le matériel de référence dans des fichiers annexes",
+    ),
     "SKILL_LONG": (
         "tokens",
         "skills de plus de 500 lignes",
@@ -5450,6 +5460,11 @@ BRIEF_EN = {
         "tokens",
         "skill descriptions too long (re-read every turn)",
         "-i offers a short version",
+    ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "tokens",
+        "long skills with no supporting file",
+        "move reference material into supporting files",
     ),
     "SKILL_LONG": ("tokens", "skills over 500 lines", "-i: split into SKILL.md + references/"),
     "INSTR_LONG": ("tokens", "instruction files over 200 lines", "-i: move procedures into skills"),
