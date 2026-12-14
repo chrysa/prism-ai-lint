@@ -189,7 +189,7 @@ Tune generation in `.prism-ai-lint.toml` `[generate]` section: which skills/agen
 
 **MCP**: shape, command/args, secrets replaced by `${VAR}`, server count.
 
-**Skills/subagents/commands**: frontmatter, `trigger` copied to `when_to_use`, descriptions (1536-char cap when listed), 500-line body, side-effect skills without `disable-model-invocation`, duplicates, families.
+**Skills/subagents/commands**: frontmatter, `trigger` copied to `when_to_use`, descriptions (1536-char cap when listed), 500-line body, bodies over 200 lines that reference no supporting file (`skills.disclosure_lines`), side-effect skills without `disable-model-invocation`, duplicates, families.
 
 **Rules**: invalid `paths` patterns, frontmatter on line 1.
 
