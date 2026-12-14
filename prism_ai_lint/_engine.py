@@ -1141,6 +1141,9 @@ def rtk_twin(rule: str, exempt: list[str]) -> str | None:
     first = re.split(r"[\s:]", spec, maxsplit=1)[0]
     if not first or first in exempt or first.startswith("*"):
         return None
+    # A path is not a command (e.g. "Bash(~/.ssh/**)", a Read rule written as Bash): rtk cannot prefix it.
+    if first.startswith(("~", ".", "/")) or "/" in first:
+        return None
     return f"Bash(rtk {spec})"
 
 
