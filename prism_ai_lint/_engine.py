@@ -152,6 +152,7 @@ from prism_ai_lint.codex_messages import CODEX_BRIEF_EN, CODEX_BRIEF_FR, CODEX_H
 from prism_ai_lint.compression_checker import CompressionChecker
 from prism_ai_lint.config_flags import ConfigFlags
 from prism_ai_lint.content_validation import CriticalContentValidator as CriticalContentValidator
+from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
 from prism_ai_lint.desktop_checker import DesktopChecker
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
@@ -762,6 +763,10 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
         DOCS + "memory#write-effective-instructions",
     ),
     "INSTR_DUPLICATED": ("Same lines in user and project instructions are paid twice.", ""),
+    "INSTR_CROSS_TOOL_COPY": (
+        "CLAUDE.md and AGENTS.md holding the same lines without an import drift apart, so each agent gets other rules.",
+        "",
+    ),
     "INSTR_IMPORT_OVERLAP": (
         "An imported file loads at launch with the file that imports it: lines present in both are paid twice "
         "every session. Keep them in the imported file (or fix the generator that writes both).",
@@ -1701,6 +1706,7 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
 _INSTRUCTIONS = InstructionChecker()
 _HOOK_CONTEXT = HookContextChecker()
 _IMPORT_OVERLAP = ImportOverlapChecker()
+_CROSS_TOOL_COPY = CrossToolDuplicateChecker(_IMPORT_OVERLAP)
 _SKILLS = SkillAgentChecker(_INSTRUCTIONS)
 
 
@@ -6460,7 +6466,7 @@ def lint_repo(repo: Path, policy: dict, rep: Report, history: bool, user_text: s
     _INSTRUCTIONS.check_agents_md(repo, policy, rep)
     _INSTRUCTIONS.check_rendered(repo, policy, rep)
     _HOOK_CONTEXT.check_repo(repo, config_dir() / "settings.json", rep)
-    _IMPORT_OVERLAP.check_repo(repo, policy, rep)
+    _CROSS_TOOL_COPY.check_repo(repo, policy, rep)  # runs INSTR_IMPORT_OVERLAP first
     if user_text and texts:
         min_len = policy["instructions"]["min_duplicate_line_len"]
         norm = lambda t: {l.strip().lower() for l in strip_code(t).splitlines() if len(l.strip()) >= min_len}
