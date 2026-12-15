@@ -181,6 +181,7 @@ from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
 from prism_ai_lint.skill_agent_checker import SkillAgentChecker
+from prism_ai_lint.skill_duplicate_checker import SkillDuplicateChecker
 from prism_ai_lint.subagent_model_checker import SubagentModelChecker
 from prism_ai_lint.surfaces_checker import SurfacesChecker
 from prism_ai_lint.terminal_view import Tty
@@ -763,6 +764,14 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
         DOCS + "memory#write-effective-instructions",
     ),
     "INSTR_DUPLICATED": ("Same lines in user and project instructions are paid twice.", ""),
+    "SKILL_REPEATS_INSTRUCTIONS": (
+        "A skill that repeats the always-loaded instructions pays those lines again when it loads, and the copies drift.",
+        "",
+    ),
+    "DESCRIPTION_DUPLICATE": (
+        "Two skills or subagents with one description are both listed every turn and the model cannot choose between them.",
+        "",
+    ),
     "INSTR_CROSS_TOOL_COPY": (
         "CLAUDE.md and AGENTS.md holding the same lines without an import drift apart, so each agent gets other rules.",
         "",
@@ -1707,6 +1716,7 @@ _INSTRUCTIONS = InstructionChecker()
 _HOOK_CONTEXT = HookContextChecker()
 _IMPORT_OVERLAP = ImportOverlapChecker()
 _CROSS_TOOL_COPY = CrossToolDuplicateChecker(_IMPORT_OVERLAP)
+_SKILL_COPY = SkillDuplicateChecker(_IMPORT_OVERLAP)
 _SKILLS = SkillAgentChecker(_INSTRUCTIONS)
 
 
@@ -6474,7 +6484,8 @@ def lint_repo(repo: Path, policy: dict, rep: Report, history: bool, user_text: s
     _INSTRUCTIONS.check_agents_md(repo, policy, rep)
     _INSTRUCTIONS.check_rendered(repo, policy, rep)
     _HOOK_CONTEXT.check_repo(repo, config_dir() / "settings.json", rep)
-    _CROSS_TOOL_COPY.check_repo(repo, policy, rep)  # runs INSTR_IMPORT_OVERLAP first
+    for copies in (_CROSS_TOOL_COPY, _SKILL_COPY):  # the first also runs INSTR_IMPORT_OVERLAP
+        copies.check_repo(repo, policy, rep)
     if user_text and texts:
         min_len = policy["instructions"]["min_duplicate_line_len"]
         norm = lambda t: {l.strip().lower() for l in strip_code(t).splitlines() if len(l.strip()) >= min_len}
