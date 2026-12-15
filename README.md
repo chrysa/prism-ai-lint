@@ -117,6 +117,7 @@ prism-ai-lint . --align --fix      # mirror deny/ask rules and the guard between
 | `--diff` | Show diff of changes |
 | `--audit` | Strictly read-only: report findings and list every file `--fix --generate` would change; exit 1 when anything is pending (CI drift check) |
 | `--report FILE` | Also write a Markdown report (profile, findings, fixed / needs a decision, next command) to FILE; refused inside a scanned repo |
+| `--allow-deletions` | With `--full-yes`/`--force` and no terminal (CI, cron), also remove the duplicate files the review recommends; without it an unattended run keeps every file |
 | `--force` | Like `--full-yes --generate`, and regenerate from scratch every file the tool generates (hooks, skills, subagents, generated settings keys), backups kept. Existing `deny`/`ask` rules and guard hooks are kept, `CLAUDE.md`/`AGENTS.md`/`.mcp.json` untouched; refused with `--audit` |
 | `-v` | Logs; `-vv` includes doc refs; `-vvv` is debug |
 | `-q` | Errors only |
@@ -307,5 +308,6 @@ CI runs Python toolchain directly (no `make`): `ruff`, `mypy`, `pytest`, self-ch
 ## Fully automated repair
 
 ```sh
+prism-ai-lint . --full-yes --allow-deletions   # same without a terminal, duplicate files removed too
 prism-ai-lint . --full-yes   # runs --fix, accepts all local interactive actions
 ```
