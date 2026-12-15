@@ -152,6 +152,7 @@ from prism_ai_lint.codex_messages import CODEX_BRIEF_EN, CODEX_BRIEF_FR, CODEX_H
 from prism_ai_lint.compression_checker import CompressionChecker
 from prism_ai_lint.config_flags import ConfigFlags
 from prism_ai_lint.content_validation import CriticalContentValidator as CriticalContentValidator
+from prism_ai_lint.contradiction_checker import ContradictionChecker
 from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
 from prism_ai_lint.desktop_checker import DesktopChecker
 from prism_ai_lint.env_checker import EnvChecker
@@ -764,6 +765,10 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
         DOCS + "memory#write-effective-instructions",
     ),
     "INSTR_DUPLICATED": ("Same lines in user and project instructions are paid twice.", ""),
+    "INSTR_CONTRADICTION": (
+        "Two always-loaded directives that say the opposite leave the agent to pick one; it may not pick yours.",
+        "",
+    ),
     "SKILL_REPEATS_INSTRUCTIONS": (
         "A skill that repeats the always-loaded instructions pays those lines again when it loads, and the copies drift.",
         "",
@@ -1717,6 +1722,7 @@ _HOOK_CONTEXT = HookContextChecker()
 _IMPORT_OVERLAP = ImportOverlapChecker()
 _CROSS_TOOL_COPY = CrossToolDuplicateChecker(_IMPORT_OVERLAP)
 _SKILL_COPY = SkillDuplicateChecker(_IMPORT_OVERLAP)
+_CONTRADICTION = ContradictionChecker(_IMPORT_OVERLAP)
 _SKILLS = SkillAgentChecker(_INSTRUCTIONS)
 
 
@@ -6484,8 +6490,8 @@ def lint_repo(repo: Path, policy: dict, rep: Report, history: bool, user_text: s
     _INSTRUCTIONS.check_agents_md(repo, policy, rep)
     _INSTRUCTIONS.check_rendered(repo, policy, rep)
     _HOOK_CONTEXT.check_repo(repo, config_dir() / "settings.json", rep)
-    for copies in (_CROSS_TOOL_COPY, _SKILL_COPY):  # the first also runs INSTR_IMPORT_OVERLAP
-        copies.check_repo(repo, policy, rep)
+    for text_check in (_CROSS_TOOL_COPY, _SKILL_COPY, _CONTRADICTION):  # the first also runs INSTR_IMPORT_OVERLAP
+        text_check.check_repo(repo, policy, rep)
     if user_text and texts:
         min_len = policy["instructions"]["min_duplicate_line_len"]
         norm = lambda t: {l.strip().lower() for l in strip_code(t).splitlines() if len(l.strip()) >= min_len}
