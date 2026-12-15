@@ -5936,9 +5936,17 @@ def _tui_app() -> TuiApp:
     )
 
 
-def interactive(rep: Report, repos: list[Path], policy: dict, user_scope: bool, full_yes: bool = False) -> int:
+def interactive(
+    rep: Report,
+    repos: list[Path],
+    policy: dict,
+    user_scope: bool,
+    full_yes: bool = False,
+    allow_deletions: bool = False,
+) -> int:
     app = _tui_app()
     app.full_yes = full_yes
+    app.allow_deletions = allow_deletions
     app.debug_log = lambda message: log(3, f"interactive action failed: {message}")
     return app.run(rep, repos, policy, user_scope)
 
@@ -7588,6 +7596,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         "--full-yes", action="store_true", help="run --fix and accept all local review actions without prompts"
     )
     ap.add_argument(
+        "--allow-deletions",
+        action="store_true",
+        help="with --full-yes and no terminal (CI, cron), also remove duplicate files; without it they are kept",
+    )
+    ap.add_argument(
         "--force",
         action="store_true",
         help="like --full-yes --generate, and also regenerate from scratch every file the tool generates "
@@ -7750,6 +7763,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         args.full_yes = True
         args.generate = True
         state.force = True
+    if args.allow_deletions and not args.full_yes:
+        ap.error("--allow-deletions only applies with --full-yes or --force")
     if args.full_yes and args.format != "text":
         ap.error("--full-yes/--force requires --format text")
     if args.full_yes:
@@ -7923,7 +7938,14 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     if args.interactive and args.format == "text":
         log(1, "starting interactive review")
         state.interactive_ran = True
-        if interactive(rep, repos, policy, bool(args.user or args.user_only), full_yes=args.full_yes):
+        if interactive(
+            rep,
+            repos,
+            policy,
+            bool(args.user or args.user_only),
+            full_yes=args.full_yes,
+            allow_deletions=args.allow_deletions,
+        ):
             rep = run_lint(repos, policy, args, history, phase="scan after interactive review")
             if args.fix:  # the review (e.g. commands -> skills) unlocks further repairs
                 rep = fix_passes(rep)

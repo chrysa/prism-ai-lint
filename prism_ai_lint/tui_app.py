@@ -31,6 +31,7 @@ class TuiApp:
     def __init__(self, services: TuiServices, full_yes: bool = False) -> None:
         self.services = services
         self.full_yes = full_yes
+        self.allow_deletions = False  # --allow-deletions: without a terminal, --full-yes keeps every file otherwise
         self.debug_log = None
         self.t = Tty(services.home_path)
         self.position: int = 0
@@ -347,8 +348,16 @@ class TuiApp:
             self._count("doublons retirés")
             print(f"  {self.t.grn}Removed{self.t.r} {self.t.short(str(path), self.t.width - 12)}")
 
+    def _deletions_allowed(self) -> bool:
+        """An unattended --full-yes (CI, cron) removes files only when the run asked for it explicitly."""
+        return self.allow_deletions or sys.stdin.isatty()
+
     def _duplicate_answer(self, members: list[dict], remove: list[int]) -> str:
         if self.full_yes:
+            if remove and not self._deletions_allowed():
+                print("  Kept: no terminal, so --full-yes removes files only with --allow-deletions.")
+                self._count(SKIPPED_ACTIONS)
+                return "g"
             # Apply only a non-empty safe recommendation; otherwise keep the group.
             return "" if remove else "g"
         default = "appliquer le conseil" if remove else "tout garder"
