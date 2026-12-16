@@ -22,7 +22,7 @@ jobs:
       - name: Install dev tooling (uv, locked)
         run: |
           uv lock --check
-          uv sync --locked --extra dev --no-install-project
+          uv sync --locked --extra dev --no-install-project --no-build
       - name: Run pre-commit
         env:
           SKIP: no-commit-to-branch
@@ -47,7 +47,7 @@ jobs:
           version: "0.13.15"
           python-version: ${{ matrix.python-version }}
       - name: Install dev tooling (uv, locked)
-        run: uv sync --locked --extra dev --no-install-project
+        run: uv sync --locked --extra dev --no-install-project --no-build
       - name: Ruff check
         run: uv run --locked --no-sync python -m ruff check prism_ai_lint prism-ai-lint.py tests
       - name: Ruff format check
