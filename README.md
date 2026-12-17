@@ -122,7 +122,7 @@ prism-ai-lint . --align --fix      # mirror deny/ask rules and the guard between
 | `-v` | Logs; `-vv` includes doc refs; `-vvv` is debug |
 | `-q` | Errors only |
 | `--strict` | Exit 1 on warnings (for CI) |
-| `--format json` | Machine-readable output |
+| `--format json` | Machine-readable output, schema in [docs/json-output.md](docs/json-output.md) |
 
 **More**: `--policy FILE`, `--catalog FILE`, `--plugin-dir DIR` (trusted check plugins; current-directory plugins load only after an interactive yes, see [docs/user/plugins.md](docs/user/plugins.md)), `--guard`, `--dump-reference`, `--print-policy`, `--list-plugins`, `--usage` (measured token use of recent sessions, see [docs/user/tokens.md](docs/user/tokens.md)), `--restore [DIR]`, `--no-cli`, `--no-rtk`, `--no-scaffold`, `--no-update-check`, `--graphify`, `--rtk-report`, `--report-issue`.
 
