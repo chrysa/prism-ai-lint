@@ -117,11 +117,12 @@ prism-ai-lint . --align --fix      # mirror deny/ask rules and the guard between
 | `--diff` | Show diff of changes |
 | `--audit` | Strictly read-only: report findings and list every file `--fix --generate` would change; exit 1 when anything is pending (CI drift check) |
 | `--report FILE` | Also write a Markdown report (profile, findings, fixed / needs a decision, next command) to FILE; refused inside a scanned repo |
+| `--allow-deletions` | With `--full-yes`/`--force` and no terminal (CI, cron), also remove the duplicate files the review recommends; without it an unattended run keeps every file |
 | `--force` | Like `--full-yes --generate`, and regenerate from scratch every file the tool generates (hooks, skills, subagents, generated settings keys), backups kept. Existing `deny`/`ask` rules and guard hooks are kept, `CLAUDE.md`/`AGENTS.md`/`.mcp.json` untouched; refused with `--audit` |
 | `-v` | Logs; `-vv` includes doc refs; `-vvv` is debug |
 | `-q` | Errors only |
 | `--strict` | Exit 1 on warnings (for CI) |
-| `--format json` | Machine-readable output |
+| `--format json` | Machine-readable output, schema in [docs/json-output.md](docs/json-output.md) |
 
 **More**: `--policy FILE`, `--catalog FILE`, `--plugin-dir DIR` (trusted check plugins; current-directory plugins load only after an interactive yes, see [docs/user/plugins.md](docs/user/plugins.md)), `--guard`, `--dump-reference`, `--print-policy`, `--list-plugins`, `--usage` (measured token use of recent sessions, see [docs/user/tokens.md](docs/user/tokens.md)), `--restore [DIR]`, `--no-cli`, `--no-rtk`, `--no-scaffold`, `--no-update-check`, `--graphify`, `--rtk-report`, `--report-issue`.
 
@@ -185,11 +186,11 @@ Tune generation in `.prism-ai-lint.toml` `[generate]` section: which skills/agen
 
 **Hooks**: event names, handler types, missing scripts, script permissions, gating scripts (must exit 2), `mcp__server` matchers that match nothing.
 
-**Instructions**: size (200-line target), `@imports` (missing, circular, external), `AGENTS.md` import rules, auto-memory `MEMORY.md` size.
+**Instructions**: size (200-line target), `@imports` (missing, circular, external), `AGENTS.md` import rules, `CLAUDE.md` and `AGENTS.md` holding the same lines with no import between them (`INSTR_CROSS_TOOL_COPY`), a project skill repeating those lines (`SKILL_REPEATS_INSTRUCTIONS`), skills or subagents sharing one description (`DESCRIPTION_DUPLICATE`), a directive and its exact opposite in always-loaded files (`INSTR_CONTRADICTION`), auto-memory `MEMORY.md` size.
 
 **MCP**: shape, command/args, secrets replaced by `${VAR}`, server count.
 
-**Skills/subagents/commands**: frontmatter, `trigger` copied to `when_to_use`, descriptions (1536-char cap when listed), 500-line body, side-effect skills without `disable-model-invocation`, duplicates, families.
+**Skills/subagents/commands**: frontmatter, `trigger` copied to `when_to_use`, descriptions (1536-char cap when listed), 500-line body, bodies over 200 lines that reference no supporting file (`skills.disclosure_lines`), side-effect skills without `disable-model-invocation`, duplicates, families.
 
 **Rules**: invalid `paths` patterns, frontmatter on line 1.
 
@@ -307,5 +308,6 @@ CI runs Python toolchain directly (no `make`): `ruff`, `mypy`, `pytest`, self-ch
 ## Fully automated repair
 
 ```sh
+prism-ai-lint . --full-yes --allow-deletions   # same without a terminal, duplicate files removed too
 prism-ai-lint . --full-yes   # runs --fix, accepts all local interactive actions
 ```

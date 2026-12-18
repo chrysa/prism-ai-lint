@@ -9,9 +9,13 @@ LABEL org.opencontainers.image.title="prism-ai-lint" \
       org.opencontainers.image.source="https://github.com/chrysa/prism-ai-lint" \
       org.opencontainers.image.licenses="Apache-2.0"
 
+# uv native (UV-STANDARD): the wheel is installed as a uv tool, with the
+# image's own Python; the uv binary is dropped once the install is done.
 COPY dist/*.whl /tmp/dist/
-RUN python -m pip install --no-cache-dir --only-binary :all: /tmp/dist/*.whl \
-    && rm -rf /tmp/dist \
+COPY --from=ghcr.io/astral-sh/uv:0.13.15-python3.14-trixie-slim /usr/local/bin/uv /tmp/uv/uv
+RUN UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
+       /tmp/uv/uv tool install --python /usr/local/bin/python3 /tmp/dist/*.whl \
+    && rm -rf /tmp/dist /tmp/uv \
     && useradd --create-home --uid 10001 lint
 
 USER lint

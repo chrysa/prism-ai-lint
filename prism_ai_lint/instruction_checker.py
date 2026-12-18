@@ -35,8 +35,10 @@ class InstructionChecker:
         root: Path | None,
         depth: int = 1,
         seen: set | None = None,
+        chain: tuple[Path, ...] = (),
     ) -> None:
         seen = seen if seen is not None else {path.resolve()}
+        chain = chain or (path.resolve(),)
         for ref, target in import_targets(path, text):
             log(2, f"import @{ref} (depth {depth})", 2)
             try:
@@ -60,12 +62,16 @@ class InstructionChecker:
                         f"@{ref} is outside the project (approval prompt)",
                     )
             resolved = target.resolve()
+            if resolved in chain:
+                loop = " -> ".join(p.name for p in (*chain[chain.index(resolved) :], resolved))
+                rep.add("warn", "IMPORT_CYCLE", path, f"@{ref} closes an import cycle ({loop})")
+                continue
             if resolved in seen or target.is_dir():
                 continue
             seen.add(resolved)
             sub = read_text(target)
             if sub:
-                self.check_imports(target, sub, rep, policy, root, depth + 1, seen)
+                self.check_imports(target, sub, rep, policy, root, depth + 1, seen, (*chain, resolved))
 
     def check_instruction_style(self, path: Path, effective: str, pol: dict, rep: Report) -> None:
         """Suggest terser, list-shaped, imperative wording for always-loaded

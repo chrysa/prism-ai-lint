@@ -620,7 +620,7 @@ class GuardChecker:
     def _command_reason(self, cmd: str, cwd: Path | None = None) -> str | None:  # noqa: PLR0911
         linter = r"\S*(prism-ai-lint\.py|prism_ai_lint[/\\]_engine\.py)"
         if re.fullmatch(rf"\s*(rtk\s+)?(\S*python[\d.]*\s+)?{linter}(\s+[\w\-./=~:]+)*\s*", cmd):
-            human_only = r"--session-settings\b|--policy\b|\s-i\b|--interactive\b|--full-yes\b|--plugin-dir\b"
+            human_only = r"--session-settings\b|--policy\b|\s-i\b|--interactive\b|--full-yes\b|--allow-deletions\b|--plugin-dir\b"
             if re.search(human_only, cmd) or (re.search(r"--generate\b", cmd) and re.search(r"--fix\b", cmd)):
                 return (
                     "guard: --generate --fix, --session-settings, --policy, -i/--full-yes and --plugin-dir "

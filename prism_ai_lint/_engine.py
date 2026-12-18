@@ -104,6 +104,7 @@ from prism_ai_lint._reference import (
     KNOWN_SETTINGS_KEYS,
     KNOWN_TOOLS,
     LEGACY_TOOLS,
+    MISNAMED_SETTINGS_KEYS,
     MODEL_SNAPSHOT,
     NO_MATCHER_EVENTS,
     PATH_TOOL_REMAP,
@@ -151,6 +152,8 @@ from prism_ai_lint.codex_messages import CODEX_BRIEF_EN, CODEX_BRIEF_FR, CODEX_H
 from prism_ai_lint.compression_checker import CompressionChecker
 from prism_ai_lint.config_flags import ConfigFlags
 from prism_ai_lint.content_validation import CriticalContentValidator as CriticalContentValidator
+from prism_ai_lint.contradiction_checker import ContradictionChecker
+from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
 from prism_ai_lint.desktop_checker import DesktopChecker
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
@@ -179,6 +182,7 @@ from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
 from prism_ai_lint.skill_agent_checker import SkillAgentChecker
+from prism_ai_lint.skill_duplicate_checker import SkillDuplicateChecker
 from prism_ai_lint.subagent_model_checker import SubagentModelChecker
 from prism_ai_lint.surfaces_checker import SurfacesChecker
 from prism_ai_lint.terminal_view import Tty
@@ -397,6 +401,7 @@ DEFAULT_POLICY: dict[str, Any] = {
         "max_listing_chars": 1536,  # description + when_to_use truncation in the listing
         "portable_description_chars": 1024,
         "max_lines": 500,
+        "disclosure_lines": 200,  # past this, a SKILL.md with no supporting file loads everything at once
         "name_pattern": r"^[a-z0-9][a-z0-9-]{0,63}$",
         "gate_side_effects": True,  # add disable-model-invocation to deploy/release/... skills
         "side_effect_words": [
@@ -739,6 +744,10 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
         "Imports recurse at most four hops; deeper files are not loaded.",
         DOCS + "memory#import-additional-files",
     ),
+    "IMPORT_CYCLE": (
+        "Files that import each other load nothing new on the way back: the loop only hides which file owns the text.",
+        DOCS + "memory#import-additional-files",
+    ),
     "IMPORT_EXTERNAL": (
         "Imports outside the working directory need a one-time approval dialog.",
         DOCS + "memory#import-additional-files",
@@ -756,6 +765,22 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
         DOCS + "memory#write-effective-instructions",
     ),
     "INSTR_DUPLICATED": ("Same lines in user and project instructions are paid twice.", ""),
+    "INSTR_CONTRADICTION": (
+        "Two always-loaded directives that say the opposite leave the agent to pick one; it may not pick yours.",
+        "",
+    ),
+    "SKILL_REPEATS_INSTRUCTIONS": (
+        "A skill that repeats the always-loaded instructions pays those lines again when it loads, and the copies drift.",
+        "",
+    ),
+    "DESCRIPTION_DUPLICATE": (
+        "Two skills or subagents with one description are both listed every turn and the model cannot choose between them.",
+        "",
+    ),
+    "INSTR_CROSS_TOOL_COPY": (
+        "CLAUDE.md and AGENTS.md holding the same lines without an import drift apart, so each agent gets other rules.",
+        "",
+    ),
     "INSTR_IMPORT_OVERLAP": (
         "An imported file loads at launch with the file that imports it: lines present in both are paid twice "
         "every session. Keep them in the imported file (or fix the generator that writes both).",
@@ -858,6 +883,10 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
     "SKILL_DESCRIPTION": (
         "The description decides when the skill triggers; key use case first.",
         DOCS + "skills#frontmatter-reference",
+    ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "A skill loads SKILL.md whole when invoked; supporting files load only when the task needs them.",
+        DOCS + "skills",
     ),
     "SKILL_LONG": (
         "Keep SKILL.md under 500 lines; move reference material to supporting files.",
@@ -1139,6 +1168,9 @@ def rtk_twin(rule: str, exempt: list[str]) -> str | None:
         return f"Bash({spec[4:]})"
     first = re.split(r"[\s:]", spec, maxsplit=1)[0]
     if not first or first in exempt or first.startswith("*"):
+        return None
+    # A path is not a command (e.g. "Bash(~/.ssh/**)", a Read rule written as Bash): rtk cannot prefix it.
+    if first.startswith(("~", ".", "/")) or "/" in first:
         return None
     return f"Bash(rtk {spec})"
 
@@ -1544,7 +1576,10 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
     local = path.name == "settings.local.json"
 
     for k in data:
-        if k not in KNOWN_SETTINGS_KEYS and k != "mcpServers":
+        if k in MISNAMED_SETTINGS_KEYS:
+            hint = MISNAMED_SETTINGS_KEYS[k]
+            rep.add("warn", "SETTINGS_MISNAMED_KEY", path, f"{k!r} is not a settings key ({hint}); it is ignored")
+        elif k not in KNOWN_SETTINGS_KEYS and k != "mcpServers":
             close = difflib.get_close_matches(k, KNOWN_SETTINGS_KEYS, n=1, cutoff=0.8)
             hint = f"; did you mean {close[0]!r}?" if close else " (schema may be newer)"
             rep.add(
@@ -1685,6 +1720,9 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
 _INSTRUCTIONS = InstructionChecker()
 _HOOK_CONTEXT = HookContextChecker()
 _IMPORT_OVERLAP = ImportOverlapChecker()
+_CROSS_TOOL_COPY = CrossToolDuplicateChecker(_IMPORT_OVERLAP)
+_SKILL_COPY = SkillDuplicateChecker(_IMPORT_OVERLAP)
+_CONTRADICTION = ContradictionChecker(_IMPORT_OVERLAP)
 _SKILLS = SkillAgentChecker(_INSTRUCTIONS)
 
 
@@ -1850,6 +1888,10 @@ HINTS.update(
         "TOKEN_LISTING_BUDGET": (
             "Skill and subagent descriptions are sent every turn; manual-only skills can drop out of that listing.",
             DOCS + "skills",
+        ),
+        "SETTINGS_MISNAMED_KEY": (
+            "Not a key of the settings reference: the parser ignores it, so what it names is not configured.",
+            DOCS + "settings#available-settings",
         ),
         "SETTINGS_REMOVED_KEY": (
             "The docs list this key as removed: the parser accepts it, but it has no effect any more.",
@@ -5227,6 +5269,11 @@ BRIEF_FR = {
         "descriptions de skills trop longues (relues à chaque tour)",
         "-i propose une version courte",
     ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "tokens",
+        "skills longs sans fichier annexe",
+        "déplacer le matériel de référence dans des fichiers annexes",
+    ),
     "SKILL_LONG": (
         "tokens",
         "skills de plus de 500 lignes",
@@ -5435,6 +5482,11 @@ BRIEF_EN = {
         "tokens",
         "skill descriptions too long (re-read every turn)",
         "-i offers a short version",
+    ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "tokens",
+        "long skills with no supporting file",
+        "move reference material into supporting files",
     ),
     "SKILL_LONG": ("tokens", "skills over 500 lines", "-i: split into SKILL.md + references/"),
     "INSTR_LONG": ("tokens", "instruction files over 200 lines", "-i: move procedures into skills"),
@@ -5900,9 +5952,17 @@ def _tui_app() -> TuiApp:
     )
 
 
-def interactive(rep: Report, repos: list[Path], policy: dict, user_scope: bool, full_yes: bool = False) -> int:
+def interactive(
+    rep: Report,
+    repos: list[Path],
+    policy: dict,
+    user_scope: bool,
+    full_yes: bool = False,
+    allow_deletions: bool = False,
+) -> int:
     app = _tui_app()
     app.full_yes = full_yes
+    app.allow_deletions = allow_deletions
     app.debug_log = lambda message: log(3, f"interactive action failed: {message}")
     return app.run(rep, repos, policy, user_scope)
 
@@ -6430,7 +6490,8 @@ def lint_repo(repo: Path, policy: dict, rep: Report, history: bool, user_text: s
     _INSTRUCTIONS.check_agents_md(repo, policy, rep)
     _INSTRUCTIONS.check_rendered(repo, policy, rep)
     _HOOK_CONTEXT.check_repo(repo, config_dir() / "settings.json", rep)
-    _IMPORT_OVERLAP.check_repo(repo, policy, rep)
+    for text_check in (_CROSS_TOOL_COPY, _SKILL_COPY, _CONTRADICTION):  # the first also runs INSTR_IMPORT_OVERLAP
+        text_check.check_repo(repo, policy, rep)
     if user_text and texts:
         min_len = policy["instructions"]["min_duplicate_line_len"]
         norm = lambda t: {l.strip().lower() for l in strip_code(t).splitlines() if len(l.strip()) >= min_len}
@@ -7552,6 +7613,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         "--full-yes", action="store_true", help="run --fix and accept all local review actions without prompts"
     )
     ap.add_argument(
+        "--allow-deletions",
+        action="store_true",
+        help="with --full-yes and no terminal (CI, cron), also remove duplicate files; without it they are kept",
+    )
+    ap.add_argument(
         "--force",
         action="store_true",
         help="like --full-yes --generate, and also regenerate from scratch every file the tool generates "
@@ -7714,6 +7780,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         args.full_yes = True
         args.generate = True
         state.force = True
+    if args.allow_deletions and not args.full_yes:
+        ap.error("--allow-deletions only applies with --full-yes or --force")
     if args.full_yes and args.format != "text":
         ap.error("--full-yes/--force requires --format text")
     if args.full_yes:
@@ -7887,7 +7955,14 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     if args.interactive and args.format == "text":
         log(1, "starting interactive review")
         state.interactive_ran = True
-        if interactive(rep, repos, policy, bool(args.user or args.user_only), full_yes=args.full_yes):
+        if interactive(
+            rep,
+            repos,
+            policy,
+            bool(args.user or args.user_only),
+            full_yes=args.full_yes,
+            allow_deletions=args.allow_deletions,
+        ):
             rep = run_lint(repos, policy, args, history, phase="scan after interactive review")
             if args.fix:  # the review (e.g. commands -> skills) unlocks further repairs
                 rep = fix_passes(rep)

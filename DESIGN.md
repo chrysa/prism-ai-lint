@@ -34,6 +34,8 @@ change.
   from what is left for the human. **[implemented]** (D-001: automatic actions only tighten)
 - **J3 — Review interactively:** `-i` → sections → each change shown as a diff → explicit
   accept/skip; critical files ask for human validation. **[implemented]**
+  `--full-yes` accepts for the human; without a terminal it keeps duplicate files and prints
+  "Kept: ... only with --allow-deletions" unless that flag is given. **[implemented]**
 - **Density:** repeated codes collapse into groups unless `--all`; the brief summary comes first.
 
 - **J4 — Measure:** `prism-ai-lint --usage` → totals, then hook-injected context, tool output, repeated reads and
