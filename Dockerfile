@@ -2,7 +2,7 @@
 #   docker run --rm -v "$PWD:/w" chrys4/prism-ai-lint .
 # The image installs the wheel built by the release workflow (dist/*.whl).
 # python:3.13-slim, pinned by digest
-FROM python@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c97cac915fd88ded1d86bb
+FROM python@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
 
 LABEL org.opencontainers.image.title="prism-ai-lint" \
       org.opencontainers.image.description="Linter, fixer and guard for AI coding-agent configuration." \
