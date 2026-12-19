@@ -4,6 +4,14 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-052 · A static tool registry states what each mode does per agent tool
+`--list-tools` (text table or `--format json`, `tool_registry_schema_version: 1`) lists claude-code, codex,
+agents-md, gemini-cli, cursor, github-copilot and windsurf with the files read and the audit, fix, align, guard and
+convert level of each. The data is static (`tool_registry.py`) and tested against the hint table, the conversion
+adapters, `docs/tool-registry.md` and a `--fix --generate` run that must leave `fix: none` files untouched.
+**Why:** the capability per tool was spread over checkers and docs; consumers (ai-config distribution, the
+portfolio audit) need one versioned answer, and a claim such as "Gemini is never edited" must fail a test when it
+stops being true. **Reverse when:** adapters become plugins that declare their own capabilities.
 ## D-051 · `--fix` writes are scope-gated and refused on stale files
 `apply()` takes the write roots (scanned repositories, Claude Code config dir, Codex home). A target that resolves,
 symlinks followed, outside them is not written, moved or chmodded; a file whose content differs from what the scan

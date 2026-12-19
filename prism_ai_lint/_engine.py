@@ -186,6 +186,7 @@ from prism_ai_lint.skill_duplicate_checker import SkillDuplicateChecker
 from prism_ai_lint.subagent_model_checker import SubagentModelChecker
 from prism_ai_lint.surfaces_checker import SurfacesChecker
 from prism_ai_lint.terminal_view import Tty
+from prism_ai_lint.tool_registry import ToolRegistry
 from prism_ai_lint.tui_app import TuiApp
 from prism_ai_lint.tui_services import TuiServices
 from prism_ai_lint.usage_analyzer import UsageAnalyzer
@@ -7806,6 +7807,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     )
     ap.add_argument("--list-plugins", action="store_true", help="list discovered check plugins and exit")
     ap.add_argument(
+        "--list-tools",
+        action="store_true",
+        help="list the agent tools prism-ai-lint knows and what audit/fix/align/guard/convert do for each, then exit",
+    )
+    ap.add_argument(
         "--usage",
         action="store_true",
         help="measured token use of the project's recent Claude Code sessions (local transcripts, read only) and exit",
@@ -7909,6 +7915,12 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         return 0
     if args.usage:
         return run_usage(args)
+    if args.list_tools:  # static data: no scan, no plugin load
+        if args.format == "json":
+            print(json.dumps(ToolRegistry.as_json(), indent=2))
+        else:
+            print(ToolRegistry.markdown_table())
+        return 0
     if args.catalog:
         load_catalog(args.catalog)
     load_plugins(args.plugin_dir, PluginTrust.is_interactive(args.format, args.quiet) and not args.list_plugins)
