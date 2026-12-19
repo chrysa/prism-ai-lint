@@ -7,10 +7,10 @@
   "product_id": "prism-ai-lint",
   "repo_ref": "chrysa/prism-ai-lint",
   "base_commit": "dcda47ad1c47435c5911a8d26fbd6540f5e4925c",
-  "commit": "d4b470753861171af6d68cacd98cf66b2134b572",
+  "commit": "56a94babbdba07f28a165df5cd38c446dcb46fc5",
   "branch": "chrysa-herdr/v1.1/prism-ai-lint",
   "observed_at": "2026-12-19T21:00:00Z",
-  "emitted_at": "2026-12-19T21:31:43Z",
+  "emitted_at": "2026-12-19T21:35:53Z",
   "scope": "prism-ai-lint repository, fixtures and local build only; no fleet, no PC scan",
   "coverage": {
     "requirements_known": null,
@@ -20,7 +20,7 @@
   "artefacts": [
     {
       "path": "SYNC.md",
-      "sha256": "9b6326700a669e2071c7cd9e866bf012b01d4ed40c0f678bf1c61b5196139c91",
+      "sha256": "77f0ee61b143995cb36e215ecda7bcdf0560e9bb8ff76fd19e22231ed02d28ad",
       "classification": "public"
     },
     {
@@ -35,7 +35,7 @@
     },
     {
       "path": "findings.jsonl",
-      "sha256": "58039841c41f4428ae9e8d7fd7bb8344c361f89a995b13ee45bc70269ce0dc75",
+      "sha256": "19fcace03e06aea3d3aa917fc9ff671a5601024ee54ce3b2d270a8e20a55ee0c",
       "classification": "public"
     },
     {
@@ -45,12 +45,12 @@
     },
     {
       "path": "security.md",
-      "sha256": "9148dc69cbe762d643f7cc4a4d3baa9e854606226cc7c7d747b3a0d899d4dae3",
+      "sha256": "2a8142eaac864b65eea4883fe3dfa82524292bc6b0864c592c56d4c80fe9a845",
       "classification": "public"
     },
     {
       "path": "tests.md",
-      "sha256": "5637ced42484406ca537a1baa66e9c5fd8c0678ea3d23aadc14f4974d5c694d6",
+      "sha256": "e328ebdca6db118544b7372e1bd59e590bbdd1311e160ea09f384e3c6f50936a",
       "classification": "public"
     },
     {
