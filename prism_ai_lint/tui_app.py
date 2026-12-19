@@ -600,7 +600,7 @@ class TuiApp:
                 self._count(SKIPPED_ACTIONS)
                 continue
             try:
-                self._write_text(path, self.services.set_frontmatter(text, {"model": model}))
+                self._write_text(path, self.services.set_frontmatter(text, {"model": model}), old=text)
             except OSError as error:
                 self._failure(error)
                 continue
@@ -630,7 +630,7 @@ class TuiApp:
                 self.services.set_frontmatter(new, {"full_description": desc}), ["full_description"]
             )
             try:
-                self._write_text(sk, new)
+                self._write_text(sk, new, old=text)
             except OSError as e:
                 self._failure(e)
                 return True
@@ -639,8 +639,12 @@ class TuiApp:
             self._count(SKIPPED_ACTIONS)
         return True
 
-    def _write_text(self, path: Path, new: str) -> None:
+    def _write_text(self, path: Path, new: str, old: str | None = None) -> None:
+        """Back up then write path. With old given, refuse (OSError) when the file no longer holds
+        the text the proposal was computed from: a concurrent edit is never overwritten (F-017)."""
         self.services.ensure_in_scope(path)
+        if old is not None and (self.services.read_text(path) or "") != old:
+            raise OSError(f"{path} changed since it was read; review it again")
         saved = self.services.backup([path])
         snapshot = saved / str(path.resolve()).lstrip("/")
         self.restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(path))}")
@@ -673,9 +677,13 @@ class TuiApp:
         ):
             self._count(SKIPPED_ACTIONS)
             return
+        # Re-read: an earlier step of this review (e.g. a local marketplace) may have changed the file.
+        settings = self.cfg / "settings.json"
+        raw = self.services.read_text(settings) or ""
+        self.udata = self.services.load_json_file(settings)
         self.udata["model"] = preferred
         try:
-            self._write_text(self.cfg / "settings.json", self.services.dump_json(self.udata))
+            self._write_text(settings, self.services.dump_json(self.udata), old=raw)
         except OSError as error:
             print(f"  ! {error}")
             self._count(SKIPPED_ACTIONS)

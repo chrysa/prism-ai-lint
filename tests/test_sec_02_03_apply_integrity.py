@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import errno
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from prism_ai_lint import _runtime
+from prism_ai_lint.tui_app import TuiApp
 
 
 def test_sec02_file_changed_since_the_scan_is_not_overwritten(linter_module, sec_box):
@@ -77,3 +81,30 @@ def test_sec02_existing_file_that_can_not_be_read_is_not_overwritten(linter_modu
     assert applied == []
     assert path.read_text(encoding="utf-8") == "x" * 64 + "\n"
     assert failures and "can not be read back" in failures[0][1]
+
+
+def test_new_file_is_not_created_through_a_symlink_planted_after_the_check(linter_module, sec_box):
+    """Expected: a symlink appearing at a new-file path after the scope check is not followed (F-018)."""
+    m = linter_module
+    repo = sec_box.make_repo({"a.txt": "a\n"})
+    victim = sec_box.outside / "victim.txt"
+    planted = repo / "new.txt"
+    planted.symlink_to(victim)  # dangling: p.exists() is False, as if planted just after the check
+
+    with pytest.raises(FileExistsError):
+        m._create_exclusive(planted, "payload\n")
+
+    assert not victim.exists()
+
+
+def test_tui_write_refuses_a_file_changed_since_it_was_read(linter_module, sec_box):
+    """Expected: the TUI writer leaves a concurrently edited file alone (F-017)."""
+    m = linter_module
+    repo = sec_box.make_repo({"agent.md": "edited elsewhere\n"})
+    services = SimpleNamespace(ensure_in_scope=m.ensure_in_scope, backup=m.backup, read_text=m.read_text)
+    app = SimpleNamespace(services=services, restore=[])
+
+    with pytest.raises(OSError, match="changed since it was read"):
+        TuiApp._write_text(app, repo / "agent.md", "new\n", old="original\n")
+
+    assert (repo / "agent.md").read_text(encoding="utf-8") == "edited elsewhere\n"

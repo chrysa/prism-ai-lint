@@ -6746,6 +6746,15 @@ def _apply_edits(rep: Report, roots: list[Path], applied: list[str], failures: l
             failures.append((str(p), f"write failed: {e}"))
 
 
+def _create_exclusive(path: Path, content: str) -> None:
+    """Create path, failing if anything (a file or a symlink, even dangling) appeared there since the
+    scope check: O_EXCL with O_NOFOLLOW closes that check-then-create window (F-018)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
+
+
 def _apply_new_files(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for p, (content, mode) in rep.new_files.items():
         if p.exists():  # appeared since the lint (e.g. a move): the next pass merges instead
@@ -6755,7 +6764,7 @@ def _apply_new_files(rep: Report, roots: list[Path], applied: list[str], failure
             continue
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
+            _create_exclusive(p, content)
             p.chmod(mode | stat.S_IRUSR)
             applied.append(f"created {p}")
             CHANGE_LOG.append((str(p), "", content))
