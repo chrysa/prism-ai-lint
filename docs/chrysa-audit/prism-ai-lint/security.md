@@ -24,7 +24,7 @@ No dynamic test outside `tmp_path` sandboxes; no network service is exposed (one
 | PRISM-F-005 | resilience: crash on hostile JSON | medium | 376ab7e `tests/test_sec_08_pathological_inputs.py` (red on base) | fixed |
 | PRISM-F-006 | supply chain: license text contradicts metadata | high (legal) | 48e490a `tests/test_license_consistency.py` | fixed locally, owner validation |
 | PRISM-F-007 | dependencies: pip vendored CVEs in image | high | a1cb13f trivy lang-pkgs 5 -> 0 | fixed |
-| PRISM-F-008 | infrastructure: base image OS CVEs | high | trivy: 65 HIGH, 0 CRITICAL, 14 fixable | **open**: blocks the image lot only |
+| PRISM-F-008 | infrastructure: base image OS CVEs | high | trivy: 65 HIGH (14 fixable) -> after digest bump 51 HIGH, 0 CRITICAL, 0 fixable | mitigated; residual needs owner risk acceptance (image lot only) |
 | PRISM-F-015 | files: unreadable file taken as empty by the stale check | medium | 56a94ba (independent review) | fixed |
 | PRISM-F-016 | resilience: oversized JSON integer crash | medium | 56a94ba (independent review) | fixed |
 | PRISM-F-017 | files: TUI writes without stale check (lost update of settings.json) | low | lot 7 commit, `tests/test_sec_02_03_apply_integrity.py` | fixed |

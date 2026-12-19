@@ -33,7 +33,7 @@ new `apply(..., roots=)` signature.
 | wheel content | `dist-info/licenses/LICENSE` (Apache-2.0 text) and `NOTICE`; `License-Expression: Apache-2.0`; no runtime `Requires-Dist` |
 | clean venv (py3.13) install of the wheel | `prism-ai-lint --version` ok |
 | `docker build` (local, not pushed) | ok; `id` -> uid=10001(lint); `--version` ok; `--audit --format json` ok |
-| trivy image, HIGH/CRITICAL | before: OS 65 + Python 5; after a1cb13f: OS 65 (0 CRITICAL, 14 fixable), Python 0 |
+| trivy image, HIGH/CRITICAL | before: OS 65 + Python 5; after a1cb13f: OS 65 (14 fixable), Python 0; after the base digest bump: OS 51 (0 CRITICAL, 0 fixable), Python 0 |
 | trivy fs (vuln, secret, misconfig) | 0 |
 | gitleaks (382 commits, redacted) | 0 leaks |
 | SBOM CycloneDX (trivy) | image 108 components, source 50 components (kept outside the repo) |

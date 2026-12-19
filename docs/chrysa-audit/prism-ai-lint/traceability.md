@@ -17,7 +17,7 @@ partial, blocked, not started.
 | M2.1 | adapter registry, capability per tool | proposed (D-052) | 3 | `--list-tools`, `tests/test_tool_registry.py`, `docs/tool-registry.md` | covered (pending review) |
 | M2.2 | token metrics: estimated vs measured | accepted (existing D-050) | 0 | `--usage`, `tests/test_usage_report.py` | covered (no savings claimed) |
 | M3.1 | wheel / sdist, clean venv, CLI | accepted | 2 | `tests.md` packaging section | covered |
-| M3.2 | Docker non-root, SBOM, licenses | accepted | 2 | `tests/test_dockerfile_contract.py`, trivy SBOMs, `tests/test_license_consistency.py` | partial: base OS CVEs (PRISM-F-008), license owner validation |
+| M3.2 | Docker non-root, SBOM, licenses | accepted | 2 | `tests/test_dockerfile_contract.py`, trivy SBOMs, `tests/test_license_consistency.py` | partial: 51 unfixed-upstream OS CVEs need owner risk acceptance (PRISM-F-008), license owner validation |
 | M3.3 | TestPyPI / PyPI OIDC prepared, published after validation | owner-held | - | release.yml Trusted Publishing; last 3 runs fail at publish-testpypi | blocked (owner O1/O2) |
 | M4.1 | pilot on fixtures and this repo only; no fleet rollout | accepted | 1-3 | `make selfcheck` (traces 0); no other repository written | covered |
 
