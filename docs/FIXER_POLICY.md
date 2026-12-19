@@ -59,7 +59,8 @@ If a change *could* loosen, it is **reported as a finding and left for the human
 
 Every `--fix` write, move and chmod goes through the scope gate (D-051): a target that resolves, symlinks
 followed, outside the scanned repositories, the Claude Code config dir and the Codex home is refused, and a file
-that changed since the scan is left untouched. Both are reported as `WRITE_FAILED`.
+that changed since the scan is left untouched. Both are reported as `WRITE_FAILED`. The `-i` review and its
+proposals check the same roots before writing.
 
 Generation is proposal-only until `--fix` / `-i` applies it; existing files are never
 overwritten (`gen_new_file` skips if the target exists).

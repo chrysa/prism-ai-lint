@@ -63,7 +63,7 @@ every scanned scope. "Red on base" means the test failed on `dcda47a` and the sa
 
 | Id | Scenario | Tests | Status |
 | -- | -------- | ----- | ------ |
-| SEC-01 | traversal, symlinks, absolute paths: no write outside the scope | `test_sec_01_write_scope.py`, `test_scaffold_security.py`, `test_readonly.py` | covered; bug fixed (writes followed a symlink out of the repo; red on base) |
+| SEC-01 | traversal, symlinks, absolute paths: no write outside the scope | `test_sec_01_write_scope.py`, `test_scaffold_security.py`, `test_readonly.py` | covered; bug fixed (writes followed a symlink out of the repo; red on base); `-i` proposals and the TUI writer are gated too |
 | SEC-02 | file changed between scan and apply | `test_sec_02_03_apply_integrity.py` | covered; bug fixed (the newer content was overwritten; red on base) |
 | SEC-03 | write error mid-apply (`ENOSPC`) | `test_sec_02_03_apply_integrity.py`, `test_restore.py` | covered: failure reported, backup of every target taken before the first write |
 | SEC-04 | `--fix` twice changes nothing | `test_sec_04_idempotence.py` | covered (with and without `--generate`) |

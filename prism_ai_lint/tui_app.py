@@ -640,6 +640,7 @@ class TuiApp:
         return True
 
     def _write_text(self, path: Path, new: str) -> None:
+        self.services.ensure_in_scope(path)
         saved = self.services.backup([path])
         snapshot = saved / str(path.resolve()).lstrip("/")
         self.restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(path))}")
@@ -673,7 +674,12 @@ class TuiApp:
             self._count(SKIPPED_ACTIONS)
             return
         self.udata["model"] = preferred
-        self._write_text(self.cfg / "settings.json", self.services.dump_json(self.udata))
+        try:
+            self._write_text(self.cfg / "settings.json", self.services.dump_json(self.udata))
+        except OSError as error:
+            print(f"  ! {error}")
+            self._count(SKIPPED_ACTIONS)
+            return
         self._count("modèle changé")
 
     def _review_mcp(self, message: str) -> None:

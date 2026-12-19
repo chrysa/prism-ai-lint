@@ -4913,6 +4913,7 @@ def _register_plugin(plugin: str, desc: str, policy: dict, restore: list[str]) -
         raise ValueError(f"invalid plugin name {plugin!r}: kebab-case, at most 64 characters")
     mk, name = _local_marketplace(policy)
     mf = mk / ".claude-plugin" / "marketplace.json"
+    ensure_in_scope(mf, mk / "plugins" / plugin, config_dir() / "settings.json")
     data = load_json_file(mf)
     data.setdefault("name", name)
     data.setdefault("owner", {"name": "local"})
@@ -4979,6 +4980,7 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
 
 def _apply_proposal_edits(edits: dict[Path, tuple[str, str]], restore: list[str]) -> None:
     existing = [path for path in edits if path.exists()]
+    ensure_in_scope(*edits)
     for path, (old, _new) in edits.items():
         if (read_text(path) or "") != old:
             raise OSError(f"{path} changed after the preview; review the proposal again")
@@ -5057,6 +5059,7 @@ def _move_skill_family(p: dict, mk: Path, restore: list[str]) -> tuple[str, str]
         dest = target / d.name
         if dest.exists():
             dest = target / f"{slugify(d.parent.name)}-{d.name}"
+        ensure_in_scope(d, dest)
         shutil.move(str(d), str(dest))
         restore.append(f"mv {shlex.quote(str(dest))} {shlex.quote(str(d))}")
     desc = f"{len(p['dirs'])} {p['prefix']} skills"
@@ -5097,6 +5100,7 @@ def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
         + "\n"
     )
     snapshot = saved / str(sk.resolve()).lstrip("/")
+    ensure_in_scope(sk)
     restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(sk))}")
     sk.write_text(new, encoding="utf-8")
     return f"SKILL.md now {new.count(chr(10)) + 1} lines, {len(moved)} section(s) in references/ (backup in ~/.cache)"
@@ -5944,6 +5948,7 @@ def _tui_app() -> TuiApp:
             set_frontmatter=set_frontmatter,
             move_to_metadata=move_to_metadata,
             backup=backup,
+            ensure_in_scope=ensure_in_scope,
             dump_json=dump_json,
             feedback_rows=lambda report: [finding_feedback(finding) for finding in report.findings],
             proposal_edits=proposal_edits,
@@ -6671,6 +6676,16 @@ def _outside_roots(path: Path, roots: list[Path]) -> str | None:
     except (OSError, RuntimeError):
         return "cannot resolve the path (symlink loop?); not written"
     return f"resolves to {real}, outside the scanned folders; not written"
+
+
+def ensure_in_scope(*paths: Path) -> None:
+    """Raise OSError when an interactive write (-i, TUI) would land outside the run's write roots (D-051).
+    Unset roots (a direct library call) are not checked, as before."""
+    if state.write_roots is None:
+        return
+    for path in paths:
+        if why := _outside_roots(path, list(state.write_roots)):
+            raise OSError(f"{path}: {why}")
 
 
 def _refused(
@@ -7980,6 +7995,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             return 2
     DISCOVERY.clear()
     repos = [repo for t in targets for repo in discover_repos(t)]
+    state.write_roots = tuple(write_roots(repos))
     log(1, f"discovered {len(repos)} repositories")
     policy = load_policy(args.policy, repos)
     history = not args.no_history
