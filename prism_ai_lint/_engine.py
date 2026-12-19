@@ -1059,7 +1059,7 @@ def load_json_file(path: Path) -> dict:
     Centralises the read_text + json.loads + JSONDecodeError guard used throughout."""
     try:
         data = json.loads(read_text(path) or "{}")
-    except (json.JSONDecodeError, RecursionError):  # RecursionError: hostile nesting (SEC-08)
+    except (ValueError, RecursionError):  # RecursionError: hostile nesting (SEC-08)
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -1564,7 +1564,7 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
     rep.stats["settings files"] = rep.stats.get("settings files", 0) + 1
     try:
         data, repaired = lenient_json(raw)
-    except (json.JSONDecodeError, RecursionError) as e:
+    except (ValueError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", path, f"invalid JSON, not auto-repairable: {e}")
         return None
     if repaired:
@@ -2131,7 +2131,7 @@ def move_settings_mcp(settings: dict, base: Path, path: Path, rep: Report, scope
     raw = rep.current(target)
     try:
         data = json.loads(raw) if raw else {}
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         rep.add(
             "warn",
             "SETTINGS_MCP_SERVERS",
@@ -2180,7 +2180,7 @@ def check_plugin_dir(root: Path, rep: Report, policy: dict) -> None:  # noqa: C9
     rep.stats["plugins"] = rep.stats.get("plugins", 0) + 1
     try:
         data, repaired = lenient_json(raw)
-    except (json.JSONDecodeError, RecursionError) as e:
+    except (ValueError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", mf, f"invalid JSON: {e}")
         return
     new = copy.deepcopy(data)
@@ -2258,7 +2258,7 @@ def check_plugin_dir(root: Path, rep: Report, policy: dict) -> None:  # noqa: C9
             # A mod's hooks.json has `modules` and no `hooks`: never add an empty `hooks` key to it.
             if ("hooks" in hdata and fixed_hooks != hdata["hooks"]) or hrep:
                 rep.edit(hooks_file, hraw, dump_json({**hdata, "hooks": fixed_hooks} if "hooks" in hdata else hdata))
-        except (json.JSONDecodeError, RecursionError) as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "JSON_INVALID", hooks_file, f"invalid JSON: {e}")
     if (root / ".mcp.json").exists():
         _MCP.check_mcp(root / ".mcp.json", rep, policy)
@@ -2296,7 +2296,7 @@ def check_marketplace(root: Path, rep: Report, policy: dict) -> None:  # noqa: C
         return
     try:
         data, repaired = lenient_json(raw)
-    except (json.JSONDecodeError, RecursionError) as e:
+    except (ValueError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", mf, f"invalid JSON: {e}")
         return
     if repaired:
@@ -2529,7 +2529,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
             if repaired:
                 rep.add("error", "KEYBINDINGS", kb, "comments or trailing commas in strict JSON", True)
                 rep.edit(kb, raw, dump_json(data))
-        except (json.JSONDecodeError, RecursionError) as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "KEYBINDINGS", kb, f"invalid JSON: {e}")
     check_output_styles(config_dir(), rep)
     candidates = [
@@ -2545,7 +2545,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
         log(1, f"Desktop config: {dc}", 1)
         try:
             data, repaired = lenient_json(raw)
-        except (json.JSONDecodeError, RecursionError) as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "JSON_INVALID", dc, f"invalid JSON: {e}")
             continue
         if repaired:
@@ -2563,7 +2563,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
         try:
             json.loads(raw)
             log(1, f"managed settings: {managed} (valid JSON)", 1)
-        except (json.JSONDecodeError, RecursionError) as e:
+        except (ValueError, RecursionError) as e:
             rep.add(
                 "error",
                 "MANAGED_SETTINGS",
@@ -2844,7 +2844,7 @@ def rtk_settings_hooks(policy: dict, repos: list[Path]) -> list[tuple[Path, str,
             continue
         try:
             data = lenient_json(raw)[0]
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             continue
         for g in ((data.get("hooks") or {}).get("PreToolUse") or []) if isinstance(data, dict) else []:
             for h in (g or {}).get("hooks", []) if isinstance(g, dict) else []:
@@ -2900,7 +2900,7 @@ def check_rtk(policy: dict, rep: Report, repos: list[Path], user_scope: bool) ->
             raw = rep.current(user_settings) or "{}"
             try:
                 data = lenient_json(raw)[0]
-            except (json.JSONDecodeError, RecursionError):
+            except (ValueError, RecursionError):
                 data = None
             if isinstance(data, dict):
                 pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
@@ -2951,7 +2951,7 @@ def check_rtk(policy: dict, rep: Report, repos: list[Path], user_scope: bool) ->
     user_env = {}
     try:
         user_env = lenient_json(rep.current(config_dir() / "settings.json") or "{}")[0].get("env") or {}
-    except (json.JSONDecodeError, RecursionError, AttributeError):
+    except (ValueError, RecursionError, AttributeError):
         pass
     if RTK["path"] and not os.environ.get("RTK_TELEMETRY_DISABLED") and not user_env.get("RTK_TELEMETRY_DISABLED"):
         res = _run(["rtk", "telemetry", "status"], timeout=5)
@@ -3338,7 +3338,7 @@ def write_json_merged(path: Path, wanted: dict, rep: Report, what: str) -> None:
     raw = rep.current(path)
     try:
         data = lenient_json(raw)[0] if raw else {}
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         rep.add(
             "error",
             "GENERATE",
@@ -3739,7 +3739,7 @@ mode = "sqlite"
     if raw:
         try:
             have = set((json.loads(raw).get("mcpServers") or {}))
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             pass
     for name in g["user_mcp"]:
         spec = MCP_CATALOG.get(name)
@@ -4246,7 +4246,7 @@ def check_token_levers(repo: Path, policy: dict, rep: Report, stack: dict | None
     user_s = read_text(config_dir() / "settings.json")
     try:
         model = str((json.loads(user_s) if user_s else {}).get("model", ""))
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         model = ""
     if any(h in model.lower() for h in heavy) and not any(f.code == "TOKEN_MODEL" for f in rep.findings):
         rep.add(
@@ -4930,7 +4930,7 @@ def _register_plugin(plugin: str, desc: str, policy: dict, restore: list[str]) -
     us = config_dir() / "settings.json"
     try:
         udata = json.loads(read_text(us) or "{}")
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return
     km = udata.setdefault("extraKnownMarketplaces", {})
     if name not in km:
@@ -6174,7 +6174,7 @@ def detect_commands(repo: Path) -> str:
         try:
             scripts = json.loads(pkg).get("scripts", {}) or {}
             cmds += [f"- `npm run {k}`" for k in ("dev", "build", "test", "lint") if k in scripts]
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             pass
     if (repo / "pyproject.toml").is_file() and not cmds:
         cmds.append("<!-- Python project: document the test/lint commands. -->")
@@ -6454,7 +6454,7 @@ def lint_repo(repo: Path, policy: dict, rep: Report, history: bool, user_text: s
     if user_s:
         try:
             user_mode = (json.loads(user_s).get("permissions") or {}).get("defaultMode")
-        except (json.JSONDecodeError, RecursionError, AttributeError):
+        except (ValueError, RecursionError, AttributeError):
             pass
     if user_mode and project_perms:
         rep.add(
@@ -6694,8 +6694,12 @@ def _refused(
     """Record why paths[0] must not be touched and return True, else False: one of paths leaves
     the roots (SEC-01), or, for an edit (old given), the file changed since the scan (SEC-02)."""
     why = next((r for p in paths if (r := _outside_roots(p, roots))), None)
-    if why is None and old is not None and (read_text(paths[0]) or "") != old:
-        why = "the file changed since the scan; left untouched"
+    if why is None and old is not None:
+        current = read_text(paths[0])
+        if current is None and paths[0].exists():
+            why = "the file can not be read back (too large or not a regular file); left untouched"
+        elif (current or "") != old:
+            why = "the file changed since the scan; left untouched"
     if why is None:
         return False
     failures.append((str(paths[0]), f"{what} refused: {why}"))
@@ -6850,7 +6854,7 @@ def _change_details(path: Path, old: str, new: str) -> list[str]:
         try:
             o = json.loads(old) if old.strip() else {}
             n = json.loads(new) if new.strip() else {}
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             return out
         if isinstance(o, dict) and isinstance(n, dict):
             add = sorted(set(n) - set(o))

@@ -86,7 +86,7 @@ class ProjectProfiler:
             return
         try:
             package = json.loads(pkg)
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             package = {}
         stack["scripts"] = package.get("scripts") or {}
         deps = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})}

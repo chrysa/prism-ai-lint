@@ -52,3 +52,10 @@ def test_malformed_settings_with_a_prompt_hook_script_does_not_crash(sec_box):
     repo = sec_box.make_repo({".claude/settings.json": "{not json", ".claude/ape/ape_hook.py": "print('x')\n"})
     proc = sec_box.run(str(repo), "--no-cli", "--no-history", "--format", "json")
     assert proc.returncode in (0, 1), proc.stderr[-2000:]
+
+
+def test_huge_integer_in_settings_does_not_crash(sec_box):
+    """Expected: an integer over Python's int-string limit reads as invalid JSON, not a crash."""
+    repo = sec_box.make_repo({".claude/settings.json": '{"a": ' + "1" * 5000 + "}\n"})
+    proc = sec_box.run(str(repo), "--no-cli", "--no-history", "--format", "json")
+    assert proc.returncode in (0, 1), proc.stderr[-2000:]

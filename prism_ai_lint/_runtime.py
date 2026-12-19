@@ -108,8 +108,12 @@ def strict_json(text: str) -> Any:
     RecursionError past a few thousand levels, which no caller would expect from a parser."""
     try:
         return json.loads(text)
+    except json.JSONDecodeError:
+        raise
     except RecursionError:
         raise json.JSONDecodeError("JSON nested too deeply to parse", text[:80], 0) from None
+    except ValueError as error:  # e.g. an integer over the int-string conversion limit
+        raise json.JSONDecodeError(f"JSON value rejected: {error}", text[:80], 0) from None
 
 
 def lenient_json(raw: str) -> tuple[Any, bool]:  # noqa: C901

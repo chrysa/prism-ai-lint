@@ -15,7 +15,7 @@ stops being true. **Reverse when:** adapters become plugins that declare their o
 ## D-051 · `--fix` writes are scope-gated and refused on stale files
 `apply()` takes the write roots (scanned repositories, Claude Code config dir, Codex home). A target that resolves,
 symlinks followed, outside them is not written, moved or chmodded; a file whose content differs from what the scan
-read is not overwritten. Both are reported as `WRITE_FAILED` with the reason. The interactive review (`-i`, its
+read, or that can no longer be read back, is not overwritten. Both are reported as `WRITE_FAILED` with the reason. The interactive review (`-i`, its
 proposals and the TUI writer) checks the same roots (`ensure_in_scope`) and skips the action with the reason.
 Backup directories are created `0700`.
 The guard blocks a hook payload that is valid JSON but not an object, and JSON nested past the parser's recursion

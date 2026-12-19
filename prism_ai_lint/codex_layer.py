@@ -48,7 +48,7 @@ class CodexLayer:
             return None
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, RecursionError) as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "CODEX_HOOK_SHAPE", path, f"invalid JSON, no hook in this file runs: {e}")
             return None
         if not isinstance(data, dict):

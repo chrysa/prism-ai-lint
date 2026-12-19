@@ -389,11 +389,11 @@ class GuardChecker:
         JSON is normalised to an empty dict so callers can treat both as mappings."""
         try:
             o = self.lenient_json(old)[0] if old.strip() else {}
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             o = {}
         try:
             n = json.loads(new)
-        except (json.JSONDecodeError, RecursionError) as e:
+        except (ValueError, RecursionError) as e:
             return f"guard: {label} must stay strict JSON ({e})"
         return (o if isinstance(o, dict) else {}), (n if isinstance(n, dict) else {})
 
