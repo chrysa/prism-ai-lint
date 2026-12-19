@@ -1,0 +1,69 @@
+{
+  "schema_version": "chrysa-mission-export/candidate-1",
+  "maps_to": "audit-export/1 (not published; BLOCKED_IMPORT)",
+  "campaign_id": "CHRYSA-AUDIT-SYNC",
+  "mission_id": "prism-ai-lint",
+  "run_id": "prism-ai-lint-v1.1-20261219-r1",
+  "product_id": "prism-ai-lint",
+  "repo_ref": "chrysa/prism-ai-lint",
+  "base_commit": "dcda47ad1c47435c5911a8d26fbd6540f5e4925c",
+  "commit": "d4b470753861171af6d68cacd98cf66b2134b572",
+  "branch": "chrysa-herdr/v1.1/prism-ai-lint",
+  "observed_at": "2026-12-19T21:00:00Z",
+  "emitted_at": "2026-12-19T21:31:43Z",
+  "scope": "prism-ai-lint repository, fixtures and local build only; no fleet, no PC scan",
+  "coverage": {
+    "requirements_known": null,
+    "requirements_covered": null,
+    "note": "mission DoD items tracked in traceability.md; campaign denominator not collected"
+  },
+  "artefacts": [
+    {
+      "path": "SYNC.md",
+      "sha256": "9b6326700a669e2071c7cd9e866bf012b01d4ed40c0f678bf1c61b5196139c91",
+      "classification": "public"
+    },
+    {
+      "path": "check_export.py",
+      "sha256": "a90c6c3aa309ca43668814e128bda63d5ac99f7c5ae8213ce8ada801820a5cc2",
+      "classification": "public"
+    },
+    {
+      "path": "decisions.md",
+      "sha256": "fb89ef3f93ce8d2a6c04de7ec78936c941ec403e263910a35aad5f19b2a8573f",
+      "classification": "public"
+    },
+    {
+      "path": "findings.jsonl",
+      "sha256": "58039841c41f4428ae9e8d7fd7bb8344c361f89a995b13ee45bc70269ce0dc75",
+      "classification": "public"
+    },
+    {
+      "path": "relations.jsonl",
+      "sha256": "954d34bda554561d64bec73d01a660f60a74735c90dbdf485ed652af30bbfae2",
+      "classification": "public"
+    },
+    {
+      "path": "security.md",
+      "sha256": "9148dc69cbe762d643f7cc4a4d3baa9e854606226cc7c7d747b3a0d899d4dae3",
+      "classification": "public"
+    },
+    {
+      "path": "tests.md",
+      "sha256": "5637ced42484406ca537a1baa66e9c5fd8c0678ea3d23aadc14f4974d5c694d6",
+      "classification": "public"
+    },
+    {
+      "path": "traceability.md",
+      "sha256": "f6e17e6325df0ba5253c1b0ac38899286ba2d58fd8b56a8b5ff56ce9dc5151cc",
+      "classification": "public"
+    }
+  ],
+  "idempotency_key": "run_id+path+sha256",
+  "blockers": [
+    "BLOCKED_IMPORT: audit-export/1 not published",
+    "F-008 image OS CVEs",
+    "F-009 release publish (owner O1/O2)"
+  ],
+  "status": "PARTIAL"
+}
