@@ -1058,7 +1058,7 @@ def load_json_file(path: Path) -> dict:
     Centralises the read_text + json.loads + JSONDecodeError guard used throughout."""
     try:
         data = json.loads(read_text(path) or "{}")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):  # RecursionError: hostile nesting (SEC-08)
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -1563,7 +1563,7 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
     rep.stats["settings files"] = rep.stats.get("settings files", 0) + 1
     try:
         data, repaired = lenient_json(raw)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", path, f"invalid JSON, not auto-repairable: {e}")
         return None
     if repaired:
@@ -2130,7 +2130,7 @@ def move_settings_mcp(settings: dict, base: Path, path: Path, rep: Report, scope
     raw = rep.current(target)
     try:
         data = json.loads(raw) if raw else {}
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         rep.add(
             "warn",
             "SETTINGS_MCP_SERVERS",
@@ -2179,7 +2179,7 @@ def check_plugin_dir(root: Path, rep: Report, policy: dict) -> None:  # noqa: C9
     rep.stats["plugins"] = rep.stats.get("plugins", 0) + 1
     try:
         data, repaired = lenient_json(raw)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", mf, f"invalid JSON: {e}")
         return
     new = copy.deepcopy(data)
@@ -2257,7 +2257,7 @@ def check_plugin_dir(root: Path, rep: Report, policy: dict) -> None:  # noqa: C9
             # A mod's hooks.json has `modules` and no `hooks`: never add an empty `hooks` key to it.
             if ("hooks" in hdata and fixed_hooks != hdata["hooks"]) or hrep:
                 rep.edit(hooks_file, hraw, dump_json({**hdata, "hooks": fixed_hooks} if "hooks" in hdata else hdata))
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, RecursionError) as e:
             rep.add("error", "JSON_INVALID", hooks_file, f"invalid JSON: {e}")
     if (root / ".mcp.json").exists():
         _MCP.check_mcp(root / ".mcp.json", rep, policy)
@@ -2295,7 +2295,7 @@ def check_marketplace(root: Path, rep: Report, policy: dict) -> None:  # noqa: C
         return
     try:
         data, repaired = lenient_json(raw)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", mf, f"invalid JSON: {e}")
         return
     if repaired:
@@ -2528,7 +2528,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
             if repaired:
                 rep.add("error", "KEYBINDINGS", kb, "comments or trailing commas in strict JSON", True)
                 rep.edit(kb, raw, dump_json(data))
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, RecursionError) as e:
             rep.add("error", "KEYBINDINGS", kb, f"invalid JSON: {e}")
     check_output_styles(config_dir(), rep)
     candidates = [
@@ -2544,7 +2544,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
         log(1, f"Desktop config: {dc}", 1)
         try:
             data, repaired = lenient_json(raw)
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, RecursionError) as e:
             rep.add("error", "JSON_INVALID", dc, f"invalid JSON: {e}")
             continue
         if repaired:
@@ -2562,7 +2562,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
         try:
             json.loads(raw)
             log(1, f"managed settings: {managed} (valid JSON)", 1)
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, RecursionError) as e:
             rep.add(
                 "error",
                 "MANAGED_SETTINGS",
@@ -2843,7 +2843,7 @@ def rtk_settings_hooks(policy: dict, repos: list[Path]) -> list[tuple[Path, str,
             continue
         try:
             data = lenient_json(raw)[0]
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             continue
         for g in ((data.get("hooks") or {}).get("PreToolUse") or []) if isinstance(data, dict) else []:
             for h in (g or {}).get("hooks", []) if isinstance(g, dict) else []:
@@ -2899,7 +2899,7 @@ def check_rtk(policy: dict, rep: Report, repos: list[Path], user_scope: bool) ->
             raw = rep.current(user_settings) or "{}"
             try:
                 data = lenient_json(raw)[0]
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
                 data = None
             if isinstance(data, dict):
                 pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
@@ -2950,7 +2950,7 @@ def check_rtk(policy: dict, rep: Report, repos: list[Path], user_scope: bool) ->
     user_env = {}
     try:
         user_env = lenient_json(rep.current(config_dir() / "settings.json") or "{}")[0].get("env") or {}
-    except (json.JSONDecodeError, AttributeError):
+    except (json.JSONDecodeError, RecursionError, AttributeError):
         pass
     if RTK["path"] and not os.environ.get("RTK_TELEMETRY_DISABLED") and not user_env.get("RTK_TELEMETRY_DISABLED"):
         res = _run(["rtk", "telemetry", "status"], timeout=5)
@@ -3161,7 +3161,7 @@ def main() -> int:
         if not path or path.lower().endswith(SKIP) or args.get("offset") or args.get("limit"):
             return 0
         kb = os.path.getsize(path) // 1024
-    except (ValueError, OSError, AttributeError):
+    except (ValueError, OSError, AttributeError, RecursionError):
         return 0
     if kb > LIMIT_KB:
         sys.stderr.write(f"{path} is {kb} KB: read it with offset and limit, or grep for what you need.\n")
@@ -3178,7 +3178,7 @@ import json, os, shutil, subprocess, sys
 def main() -> int:
     try:
         data = json.load(sys.stdin)
-    except ValueError:
+    except (ValueError, RecursionError):
         return 0
     path = (data.get("tool_input") or {}).get("file_path") or ""
     if not path or not os.path.isfile(path):
@@ -3337,7 +3337,7 @@ def write_json_merged(path: Path, wanted: dict, rep: Report, what: str) -> None:
     raw = rep.current(path)
     try:
         data = lenient_json(raw)[0] if raw else {}
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         rep.add(
             "error",
             "GENERATE",
@@ -3738,7 +3738,7 @@ mode = "sqlite"
     if raw:
         try:
             have = set((json.loads(raw).get("mcpServers") or {}))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             pass
     for name in g["user_mcp"]:
         spec = MCP_CATALOG.get(name)
@@ -4245,7 +4245,7 @@ def check_token_levers(repo: Path, policy: dict, rep: Report, stack: dict | None
     user_s = read_text(config_dir() / "settings.json")
     try:
         model = str((json.loads(user_s) if user_s else {}).get("model", ""))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         model = ""
     if any(h in model.lower() for h in heavy) and not any(f.code == "TOKEN_MODEL" for f in rep.findings):
         rep.add(
@@ -4928,7 +4928,7 @@ def _register_plugin(plugin: str, desc: str, policy: dict, restore: list[str]) -
     us = config_dir() / "settings.json"
     try:
         udata = json.loads(read_text(us) or "{}")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return
     km = udata.setdefault("extraKnownMarketplaces", {})
     if name not in km:
@@ -6168,7 +6168,7 @@ def detect_commands(repo: Path) -> str:
         try:
             scripts = json.loads(pkg).get("scripts", {}) or {}
             cmds += [f"- `npm run {k}`" for k in ("dev", "build", "test", "lint") if k in scripts]
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             pass
     if (repo / "pyproject.toml").is_file() and not cmds:
         cmds.append("<!-- Python project: document the test/lint commands. -->")
@@ -6410,7 +6410,7 @@ def _settings_objects(files: tuple[Path, ...]) -> list[dict]:
             continue
         try:
             data, _ = lenient_json(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(data, dict):
             parsed.append(data)
@@ -6448,7 +6448,7 @@ def lint_repo(repo: Path, policy: dict, rep: Report, history: bool, user_text: s
     if user_s:
         try:
             user_mode = (json.loads(user_s).get("permissions") or {}).get("defaultMode")
-        except (json.JSONDecodeError, AttributeError):
+        except (json.JSONDecodeError, RecursionError, AttributeError):
             pass
     if user_mode and project_perms:
         rep.add(
@@ -6640,8 +6640,13 @@ def write_run_log(
         log(2, f"run log skipped: {e}")
 
 
+BACKUP_DIR_MODE = 0o700  # backups may hold secrets copied from the scanned config: owner only (SEC-07)
+
+
 def backup(paths: list[Path]) -> Path:
     root = Path(os.path.expanduser(f"~/.cache/prism-ai-lint/{dt.datetime.now():%Y%m%dT%H%M%S%f}"))
+    root.mkdir(parents=True, exist_ok=True)
+    root.chmod(BACKUP_DIR_MODE)  # mkdir's mode is masked by the umask; chmod is not
     for p in paths:
         if p.exists():
             dest = root / str(p.resolve()).lstrip("/")
@@ -6650,12 +6655,41 @@ def backup(paths: list[Path]) -> Path:
     return root
 
 
-def apply(rep: Report) -> tuple[Path | None, list[str], list[tuple[str, str]]]:  # noqa: C901
-    applied: list[str] = []
-    failures: list[tuple[str, str]] = []
-    targets = list(rep.edits) + list(rep.new_files) + [s for s, _ in rep.moves]
-    where = backup(targets) if targets else None
+def write_roots(repos: list[Path]) -> list[Path]:
+    """Folders a --fix run may write into: the scanned repositories, the Claude Code
+    config dir and the Codex home (FIXER_POLICY: writes stay in the scanned scope)."""
+    return [*repos, config_dir(), CodexLayer.home()]
+
+
+def _outside_roots(path: Path, roots: list[Path]) -> str | None:
+    """A refusal reason when path, symlinks followed, lands outside every root (SEC-01)."""
+    if any(_is_within(path, r) for r in roots):
+        return None
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError):
+        return "cannot resolve the path (symlink loop?); not written"
+    return f"resolves to {real}, outside the scanned folders; not written"
+
+
+def _refused(
+    what: str, paths: tuple[Path, ...], roots: list[Path], failures: list[tuple[str, str]], old: str | None = None
+) -> bool:
+    """Record why paths[0] must not be touched and return True, else False: one of paths leaves
+    the roots (SEC-01), or, for an edit (old given), the file changed since the scan (SEC-02)."""
+    why = next((r for p in paths if (r := _outside_roots(p, roots))), None)
+    if why is None and old is not None and (read_text(paths[0]) or "") != old:
+        why = "the file changed since the scan; left untouched"
+    if why is None:
+        return False
+    failures.append((str(paths[0]), f"{what} refused: {why}"))
+    return True
+
+
+def _apply_moves(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for src, dst in rep.moves:
+        if _refused("move", (src, dst), roots, failures):
+            continue
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if dst.exists():
@@ -6664,15 +6698,23 @@ def apply(rep: Report) -> tuple[Path | None, list[str], list[tuple[str, str]]]: 
             applied.append(f"moved {src} -> {dst}")
         except OSError as e:
             failures.append((str(src), f"move failed: {e}"))
-    if where:
-        log(1, f"backup: {where}")
+
+
+def _apply_chmods(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for p in rep.chmods:
+        if _refused("chmod", (p,), roots, failures):
+            continue
         try:
             p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             applied.append(f"chmod+x {p}")
         except OSError as e:
             failures.append((str(p), f"chmod failed: {e}"))
+
+
+def _apply_edits(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for p, (old, new) in rep.edits.items():
+        if _refused("write", (p,), roots, failures, old):
+            continue
         try:
             p.write_text(new, encoding="utf-8")
             if read_text(p) != new:
@@ -6682,9 +6724,14 @@ def apply(rep: Report) -> tuple[Path | None, list[str], list[tuple[str, str]]]: 
             log(1, f"wrote {p}", 1)
         except OSError as e:
             failures.append((str(p), f"write failed: {e}"))
+
+
+def _apply_new_files(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for p, (content, mode) in rep.new_files.items():
         if p.exists():  # appeared since the lint (e.g. a move): the next pass merges instead
             log(1, f"deferred {p} (now exists)", 1)
+            continue
+        if _refused("create", (p,), roots, failures):
             continue
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -6695,6 +6742,22 @@ def apply(rep: Report) -> tuple[Path | None, list[str], list[tuple[str, str]]]: 
             log(1, f"created {p}", 1)
         except OSError as e:
             failures.append((str(p), f"create failed: {e}"))
+
+
+def apply(rep: Report, *, roots: list[Path]) -> tuple[Path | None, list[str], list[tuple[str, str]]]:
+    """Write the repairs of rep: moves, chmods, edits, then new files. Fail closed per file: a
+    path that resolves outside roots (SEC-01) or a file that changed since the scan (SEC-02) is
+    left untouched and reported as a failure; the backup of every target is taken first."""
+    applied: list[str] = []
+    failures: list[tuple[str, str]] = []
+    targets = list(rep.edits) + list(rep.new_files) + [s for s, _ in rep.moves]
+    where = backup(targets) if targets else None
+    _apply_moves(rep, roots, applied, failures)
+    if where:
+        log(1, f"backup: {where}")
+    _apply_chmods(rep, roots, applied, failures)
+    _apply_edits(rep, roots, applied, failures)
+    _apply_new_files(rep, roots, applied, failures)
     return where, applied, failures
 
 
@@ -6771,7 +6834,7 @@ def _change_details(path: Path, old: str, new: str) -> list[str]:
         try:
             o = json.loads(old) if old.strip() else {}
             n = json.loads(new) if new.strip() else {}
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return out
         if isinstance(o, dict) and isinstance(n, dict):
             add = sorted(set(n) - set(o))
@@ -7926,7 +7989,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                 1,
                 f"fix pass {n}: {len(current.edits) + len(current.new_files) + len(current.chmods)} change(s)",
             )
-            where, done, failed = apply(current)
+            where, done, failed = apply(current, roots=write_roots(repos))
             applied.extend(done)
             failures.extend(failed)
             if where:

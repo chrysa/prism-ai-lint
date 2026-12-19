@@ -4,6 +4,17 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-051 · `--fix` writes are scope-gated and refused on stale files
+`apply()` takes the write roots (scanned repositories, Claude Code config dir, Codex home). A target that resolves,
+symlinks followed, outside them is not written, moved or chmodded; a file whose content differs from what the scan
+read is not overwritten. Both are reported as `WRITE_FAILED` with the reason. Backup directories are created `0700`.
+The guard blocks a hook payload that is valid JSON but not an object, and JSON nested past the parser's recursion
+limit reads as invalid JSON instead of crashing the scan. **Why:** the SEC-01..10 matrix (audit V1) reproduced each
+case: a repair followed `.claude/settings.json` to a file outside the repo, a concurrent edit was overwritten,
+backups of secret-bearing files were world-readable, `[]` on stdin let the guard allow, and `[[[…` crashed the run.
+A dotfiles setup that symlinks `~/.claude/settings.json` elsewhere now gets a report instead of a write: fail closed.
+**Reverse when:** a write outside the scope is needed and can be shown never to loosen; then add the target to the
+roots explicitly, do not drop the check.
 ## D-050 · `--usage` measures token use from local transcripts
 `prism-ai-lint [PATH] --usage` reads the newest `--usage-sessions` (10) transcripts of the project in
 `<config dir>/projects/<slug>/` and reports model calls and input / cache-read / cache-write / output tokens (one

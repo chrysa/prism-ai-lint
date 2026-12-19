@@ -11,6 +11,7 @@ match too broadly. Reports only: nothing here edits a hook.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,15 @@ HOOK_REL = Path(".claude") / "ape" / "ape_hook.py"
 SETTINGS = ("settings.json", "settings.local.json")
 # case "$in" in *"/ape"* ... : a substring test on the whole hook input.
 BROAD_CASE = re.compile(r"""case\s+["']?\$\{?\w+\}?["']?\s+in\s+\*\\?["']?/[\w.-]+\\?["']?\*""")
+
+
+def _settings_object(path: Path) -> Any:
+    """The parsed settings file, or {} when it is unreadable or not JSON: another check reports
+    the syntax error, this one only reads hooks."""
+    try:
+        return lenient_json(read_text(path) or "{}")[0]
+    except json.JSONDecodeError:
+        return {}
 
 
 def _prompt_commands(settings: Any) -> list[str]:
@@ -44,7 +54,7 @@ class ApeHookChecker:
         for name in SETTINGS:
             path = repo / ".claude" / name
             if path.is_file():
-                commands += [(path, c) for c in _prompt_commands(lenient_json(read_text(path) or "{}")[0])]
+                commands += [(path, c) for c in _prompt_commands(_settings_object(path))]
         script = repo / HOOK_REL
         wired = [(p, c) for p, c in commands if "ape_hook" in c]
         if script.is_file():
@@ -70,7 +80,7 @@ class ApeHookChecker:
         for name in SETTINGS:
             path = config_dir / name
             if path.is_file():
-                commands = [(path, c) for c in _prompt_commands(lenient_json(read_text(path) or "{}")[0])]
+                commands = [(path, c) for c in _prompt_commands(_settings_object(path))]
                 self._broad(commands, rep)
 
     @staticmethod

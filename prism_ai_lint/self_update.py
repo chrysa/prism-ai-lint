@@ -118,7 +118,7 @@ class SelfUpdater:
         try:
             data = json.loads(self.config.cache_path.read_text(encoding="utf-8"))
             checked_at = float(data.get("checked_at", 0))
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        except (OSError, ValueError, TypeError, json.JSONDecodeError, RecursionError):
             checked_at = 0
         return time.time() - checked_at >= interval
 

@@ -246,3 +246,58 @@ def env(tmp_path, monkeypatch):
 
     e.run = run
     return e
+
+
+@pytest.fixture
+def sec_box(tmp_path, monkeypatch):
+    """A small hostile-input sandbox for the SEC-01..10 matrix (TESTING.md): an isolated
+    HOME (so backups land in tmp_path), an empty Claude config dir and Codex home, a
+    folder outside every scanned scope, and helpers to build a repo and run the CLI."""
+    home = tmp_path / "home"
+    cfg = home / ".claude"
+    cfg.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    env_vars = {
+        "HOME": str(home),
+        "CLAUDE_CONFIG_DIR": str(cfg),
+        "CODEX_HOME": str(home / ".codex"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+    }
+    for key, value in env_vars.items():
+        monkeypatch.setenv(key, value)
+
+    class Box:
+        pass
+
+    box = Box()
+    box.root, box.home, box.cfg, box.outside = tmp_path, home, cfg, outside
+
+    def make_repo(files: dict[str, str], name: str = "repo") -> Path:
+        return _make_git_repo(tmp_path / name, files)
+
+    def run(*args: str, stdin: str | None = None, timeout: float = 120):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            input=stdin,
+            env={**os.environ, **env_vars},
+            cwd=str(home),
+            timeout=timeout,
+            check=False,
+        )
+        assert "Traceback (most recent call last)" not in proc.stderr, proc.stderr
+        return proc
+
+    def snapshot(base: Path) -> dict[str, bytes]:
+        """Every regular file under base (symlinks not followed) with its bytes."""
+        return {
+            str(p.relative_to(base)): p.read_bytes()
+            for p in sorted(base.rglob("*"))
+            if p.is_file() and not p.is_symlink() and ".git" not in p.relative_to(base).parts
+        }
+
+    box.make_repo, box.run, box.snapshot = make_repo, run, snapshot
+    return box

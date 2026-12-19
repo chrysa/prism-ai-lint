@@ -37,7 +37,7 @@ class CodexLayer:
             return None
         try:
             return tomllib.loads(raw)
-        except tomllib.TOMLDecodeError as e:
+        except (tomllib.TOMLDecodeError, RecursionError) as e:
             rep.add("error", "CODEX_TOML_INVALID", path, f"invalid TOML, Codex cannot load this file: {e}")
             return None
 
@@ -48,7 +48,7 @@ class CodexLayer:
             return None
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, RecursionError) as e:
             rep.add("error", "CODEX_HOOK_SHAPE", path, f"invalid JSON, no hook in this file runs: {e}")
             return None
         if not isinstance(data, dict):
