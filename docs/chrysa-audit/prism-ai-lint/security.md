@@ -1,4 +1,4 @@
-# Security review — prism-ai-lint mission, lots 1-6
+# Security review — prism-ai-lint mission, lots 1-7
 
 Scope: the CLI (`--audit`, `--fix`, `--align`, `--guard`, `--list-tools`), the wheel and the release image.
 References: OWASP ASVS 5.0 (V5 file handling, V12 files and resources, V14 config), OWASP LLM Top 10 (LLM06
@@ -27,8 +27,8 @@ No dynamic test outside `tmp_path` sandboxes; no network service is exposed (one
 | PRISM-F-008 | infrastructure: base image OS CVEs | high | trivy: 65 HIGH, 0 CRITICAL, 14 fixable | **open**: blocks the image lot only |
 | PRISM-F-015 | files: unreadable file taken as empty by the stale check | medium | 56a94ba (independent review) | fixed |
 | PRISM-F-016 | resilience: oversized JSON integer crash | medium | 56a94ba (independent review) | fixed |
-| PRISM-F-017 | files: TUI writes without stale check | low | `prism_ai_lint/tui_app.py` `_write_text` | open (backup allows recovery) |
-| PRISM-F-018 | files: check-then-write race | low | `_engine.py` `_apply_*` | open (needs a concurrent local attacker) |
+| PRISM-F-017 | files: TUI writes without stale check (lost update of settings.json) | low | lot 7 commit, `tests/test_sec_02_03_apply_integrity.py` | fixed |
+| PRISM-F-018 | files: check-then-write race | low | lot 7 commit | mitigated: new files O_EXCL+O_NOFOLLOW; edit/move window accepted (needs a concurrent local attacker) |
 | PRISM-F-011 | integrations: trusted plugin unbounded | low | TESTING.md SEC-05 | accepted by design (D-046), proposal |
 | PRISM-F-013 | files: `-i`/TUI writes bypassed the scope gate | medium | d4b4707 `tests/test_sec_01_write_scope.py` | fixed: `ensure_in_scope` |
 
@@ -40,4 +40,4 @@ references only. CI/CD: no workflow changed in these lots (Actions quota exhaust
 
 ## Negative tests
 
-SEC-01..10 matrix (TESTING.md): 45 tests under `tests/test_sec_*.py`, 2 skipped off Windows with a reason.
+SEC-01..10 matrix (TESTING.md): 47 tests under `tests/test_sec_*.py`, 2 skipped off Windows with a reason.

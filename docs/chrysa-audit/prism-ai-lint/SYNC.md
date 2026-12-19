@@ -5,7 +5,7 @@
   checkpoint or export found in the pack or the repository (RUN-STATE.md not provided).
 - **Base:** `origin/develop` dcda47a (frozen base of the launch). **Branch:** `chrysa-herdr/v1.1/prism-ai-lint`,
   local commits only, nothing pushed. Exact head and artefact hashes: `manifest.json`.
-- **Revision log:** r1 2026-12-19 lots 0-6.
+- **Revision log:** r1 2026-12-19 lots 0-7.
 
 ## Lots
 
@@ -18,7 +18,8 @@
 | 3 | Tool registry `--list-tools` (adapter capability matrix) | 74233d2 | done, review |
 | 4 | Audit/PVIZ candidate export (this folder) | this commit | BLOCKED_IMPORT |
 | 5 | `-i`/TUI writes gated by the same scope | d4b4707 | done |
-| 6 | Independent security review: 2 medium fixed, 2 low open (F-017, F-018) | 56a94ba | done |
+| 6 | Independent security review: 2 medium fixed | 56a94ba | done |
+| 7 | Review lows: TUI stale check + lost-update fix (F-017), exclusive file creation (F-018 mitigated) | see findings | done |
 
 ## Sources and coverage (observed 2026-12-19)
 

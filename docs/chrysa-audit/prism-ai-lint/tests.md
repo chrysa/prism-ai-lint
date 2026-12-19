@@ -10,7 +10,7 @@ exhausted). Remote CI results are listed separately and were not triggered by th
 | `uv sync --locked --extra dev` | ok | ok |
 | `make lint` (ruff check + format --check) | passed | passed |
 | `make typecheck` (mypy) | passed, 73 files | passed, 75 files |
-| `uv run --locked python -m pytest -q` | 1135 passed | 1188 passed, 2 skipped |
+| `uv run --locked python -m pytest -q` | 1135 passed | 1190 passed, 2 skipped |
 | `make cov` (coverage incl. CLI subprocesses, CI floor 60%) | not run | 84% total (lot 1) |
 | `make selfcheck` | traces in repo: 0 | traces in repo: 0 |
 | pre-commit hooks on each commit | n/a | passed (neutrality check) |
