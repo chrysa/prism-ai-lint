@@ -70,5 +70,20 @@ session is not something a linter can know.
 
 The contract is never edited and never style-linted: design rationale is content, not filler. To
 have the guard ask for human validation before an agent changes it, list it under `[critical]
-extra_files`. Prism imposes no section schema, brand or organisation policy, and static checks do not
+extra_files`. Prism imposes no section schema (you can opt in, see below), brand or organisation policy, and static checks do not
 certify visual quality, usability or accessibility.
+
+### Content checks, for projects with a user interface
+
+They run only when Prism finds a web framework, a mobile, desktop or game project. Terminal UIs, build
+tools, and packages under tests, examples or templates do not count. All are `info`.
+
+| Finding | Meaning |
+| ------- | ------- |
+| `DESIGN_ABSENT` | No contract at `[design] path`, no other `DESIGN.md`, and no instruction file links to an inherited one. |
+| `DESIGN_SECTION_MISSING` | A section listed in `[design] sections` has no heading (English or French). The list is empty by default: no schema is imposed. |
+| `DESIGN_RULE_UNTESTED` | The contract states an accessibility rule, and neither `package.json` nor a GitHub workflow has an accessibility tool. |
+| `DESIGN_CONTRADICTION` | A CSS custom property has one hex colour in the contract and only other hex colours in the stylesheets. |
+
+`--generate` proposes an outline when the contract is absent: headings only, no invented rule. It is
+written only after you approve it in the review (`--generate -i`).

@@ -11,6 +11,11 @@ from typing import Any
 
 from prism_ai_lint.desktop_checker import DesktopChecker
 
+WEB_DEPS = frozenset({"react", "next", "vue", "nuxt", "svelte", "@angular/core", "solid-js", "preact"})
+MOBILE_DEPS = frozenset({"react-native", "expo", "nativescript"})
+MOBILE_PREFIXES = ("@ionic/", "@capacitor/")
+SAMPLE_DIRS = frozenset({"test", "tests", "__tests__", "fixtures", "__fixtures__", "example", "examples", "templates"})
+
 
 class ProjectProfiler:
     def __init__(self, repo: Path, standards_markers: tuple[str, ...] = ()) -> None:
@@ -94,6 +99,32 @@ class ProjectProfiler:
         stack["web_ui"] = any(d in deps for d in ("react", "next", "vue", "svelte", "vite", "@angular/core"))
         stack["sentry"] = any(d.startswith("@sentry/") for d in deps)
         stack["supabase"] = "@supabase/supabase-js" in deps
+
+    def ui_surfaces(self, packages: list[Path]) -> list[str]:
+        """The user interfaces this project has: web, mobile, desktop, game. `packages` are its package.json files;
+        those of tests, examples and templates are not the product, and a terminal UI (ink) is not a web one."""
+        product = [p for p in packages if not SAMPLE_DIRS & set(p.relative_to(self.repo).parts[:-1])]
+        apps = [self._dependencies(p) for p in product]
+        mobile = any(d in MOBILE_DEPS or d.startswith(MOBILE_PREFIXES) for deps in apps for d in deps)
+        flutter = "flutter:" in (self._read_text(self.repo / "pubspec.yaml") or "")
+        surfaces = {
+            "web": any(deps & WEB_DEPS and not deps & {"ink", "react-native"} for deps in apps),
+            "mobile": mobile or flutter,
+            "desktop": DesktopChecker(self.repo).detect()["detected"],
+            "game": self._exists("ProjectSettings/ProjectVersion.txt", "project.godot")
+            or any(self.repo.glob("*.uproject")),
+        }
+        return [name for name, found in surfaces.items() if found]
+
+    def _dependencies(self, path: Path) -> set[str]:
+        try:
+            package = json.loads(self._read_text(path) or "{}")
+        except (ValueError, RecursionError):
+            return set()
+        if not isinstance(package, dict):
+            return set()
+        blocks = [package.get(key) for key in ("dependencies", "devDependencies")]
+        return {str(name) for block in blocks if isinstance(block, dict) for name in block}
 
     def _package_manager(self) -> str:
         if self._exists("pnpm-lock.yaml"):

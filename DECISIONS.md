@@ -4,6 +4,18 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-054 · Design contract content is checked for user interfaces only, sections are opt-in (amends D-044)
+D-044 stays the default: no section schema is imposed. For a project with a web, mobile, desktop or game interface
+(`ProjectProfiler.ui_surfaces`), `DesignContentChecker` adds four `info` findings: `DESIGN_ABSENT` (an inherited
+contract linked from an instruction file counts as present), `DESIGN_SECTION_MISSING` (only the sections listed in
+`[design] sections`), `DESIGN_RULE_UNTESTED` and `DESIGN_CONTRADICTION`. The last two judge only what one adapter can
+tell: accessibility tools named in `package.json` or a workflow, and hex colours of CSS custom properties. The checks of
+D-044 still run on any `DESIGN.md` that exists. `[design] path` belongs to the scanned project: a path that is absolute,
+leaves the project or is not Markdown is ignored. The outline is a proposal of `--generate`, never written without the
+critical-content review, never over a file. One repository walk serves every design check of a run. **Why:** a missing
+contract matters where there is an interface; elsewhere it is noise. **Reverse when:** these findings are ignored in
+practice, or a real token or accessibility report can be read instead.
+
 ## D-053 · Reference data is sourced and dated per group, and its age is reported
 `REFERENCE_SOURCES` (`_reference.py`) gives each group of documented constants its page and the date it was last
 compared with it; a test fails when a documented constant has no group. `--dump-reference` prints the groups, JSON

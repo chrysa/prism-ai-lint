@@ -155,6 +155,7 @@ from prism_ai_lint.config_flags import ConfigFlags
 from prism_ai_lint.content_validation import CriticalContentValidator as CriticalContentValidator
 from prism_ai_lint.contradiction_checker import ContradictionChecker
 from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
+from prism_ai_lint.design_messages import DESIGN_BRIEF_EN, DESIGN_BRIEF_FR, DESIGN_HINTS
 from prism_ai_lint.desktop_checker import DesktopChecker
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
@@ -439,6 +440,8 @@ DEFAULT_POLICY: dict[str, Any] = {
         "extra_agent_fields": [],
         "docs_checked": "",
     },
+    # Design contract of a project with a user interface: where it lives, and the sections to expect in it (opt-in).
+    "design": {"path": "DESIGN.md", "sections": []},
     "freshness": {"max_age_days": 120},  # older reference data is reported (REFERENCE_STALE); 0 turns it off
     "memory": {"max_lines": 200, "max_bytes": 25_000},
     # Repository-specific files that need human validation in guarded sessions, on top of the
@@ -1733,6 +1736,7 @@ _SKILLS = SkillAgentChecker(_INSTRUCTIONS)
 _MCP = McpChecker(_SECRETS)
 _CODEX = CodexChecker(_SECRETS)
 HINTS.update(CODEX_HINTS)
+HINTS.update(DESIGN_HINTS)
 
 
 # --------------------------------------------------------------------------- #
@@ -4892,6 +4896,9 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                     }
                 )
 
+    if state.generate:
+        props += [p for r in repos if (p := DESIGN_CONTRACTS.proposal(r, policy))]
+
     def _applicable(p: dict) -> bool:
         # Drop proposals whose targets can't be written (symlinked / synced stores),
         # so the interactive review never offers a move or edit that will fail.
@@ -4955,10 +4962,14 @@ def _procedure_skill_path(path: Path, title: str) -> Path:
 
 def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
     """Preview exact text changes for restructuring critical instruction content."""
-    if p["kind"] not in ("rule-paths", "procedure-to-skill"):
+    if p["kind"] not in ("rule-paths", "procedure-to-skill", "design-skeleton"):
         return {}
     path = Path(p["path"])
     text = read_text(path) or ""
+    if p["kind"] == "design-skeleton":
+        if path.exists():
+            raise FileExistsError(f"{path} already exists; it is never overwritten")
+        return {path: ("", p["text"])}
     if p["kind"] == "rule-paths":
         return {path: (text, set_frontmatter(text, {"paths": p["glob"]}))}
     sections = _sections(text)
@@ -5017,7 +5028,7 @@ def apply_proposal(
         return _apply_split_proposal(p, policy, restore)
     if kind == "command-to-skill":
         return _apply_command_proposal(p, restore)
-    if kind in ("rule-paths", "procedure-to-skill"):
+    if kind in ("rule-paths", "procedure-to-skill", "design-skeleton"):
         return _apply_text_proposal(p, policy, restore, expected_edits)
     return "unsupported"
 
@@ -5135,6 +5146,8 @@ def _apply_text_proposal(
     _apply_proposal_edits(edits, restore)
     if kind == "rule-paths":
         return f"rule loads only for {p['glob']}"
+    if kind == "design-skeleton":
+        return f"outline written to {Path(p['path']).name}; fill it in, then point to it from an instruction file"
     return f"section moved to skill /{slugify(p['section'])[:40]}; review its description"
 
 
@@ -5583,6 +5596,8 @@ BRIEF_EN = {
 
 BRIEF_FR.update(CODEX_BRIEF_FR)
 BRIEF_EN.update(CODEX_BRIEF_EN)
+BRIEF_FR.update(DESIGN_BRIEF_FR)
+BRIEF_EN.update(DESIGN_BRIEF_EN)
 SECTION_TITLES_EN = {
     "security": "1. SECURITY AND PORTFOLIO RULES (handle first)",
     "broken": "2. BROKEN: configured but not working",
@@ -5620,6 +5635,8 @@ def proposal_fr(p: dict) -> str:  # noqa: PLR0911
         return f"limiter la règle {path} aux fichiers {p['glob']}"
     if k == "procedure-to-skill":
         return f"sortir la section « {p['section']} » de {path} dans un skill"
+    if k == "design-skeleton":
+        return f"créer un plan de {path}, à compléter"
     return p["title"]
 
 
@@ -7933,6 +7950,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     state.verbosity, state.scaffold, state.show_all = args.verbose, not args.no_scaffold, args.all
     state.show_diff = args.diff
     state.align = args.align
+    state.generate = args.generate
     CHANGE_LOG.clear()
     state.min_level = args.min_level
     # Progress bar by default: interactive stderr, no -v (which logs per repo),

@@ -10,7 +10,7 @@ keeps four facts apart and reports each one for what it is:
 - **referenced**: an instruction file, or a contract that is itself referenced, names it;
 - **loaded**: an always-loaded instruction file `@`-imports it, so it enters every session.
 
-It never requires a contract, never edits one, and judges neither the design nor its accessibility:
+It never requires a contract by itself, never edits one, and judges neither the design nor its accessibility:
 static checks can not certify a user interface. Reports only.
 
 - DESIGN_LONG: an on-demand contract past its own size budget (larger than an always-loaded file's).
@@ -18,6 +18,8 @@ static checks can not certify a user interface. Reports only.
 - DESIGN_ALWAYS_LOADED: an always-loaded instruction file imports the contract into every session.
 - DESIGN_EXTERNAL: a `DESIGN.md` symlink resolves outside the project; it is not analysed.
 - DESIGN_DEAD_LINK: a local Markdown link in the contract resolves to nothing inside the project.
+
+What a contract says is compared with the project by `DesignContentChecker`, for user interfaces only.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ from urllib.parse import unquote
 
 from prism_ai_lint._markup import import_targets, split_frontmatter, strip_code, strip_html_comments
 from prism_ai_lint._runtime import is_ignored, log, read_text
+from prism_ai_lint.design_content_checker import DesignContentChecker
+from prism_ai_lint.design_scan import DesignScan
 from prism_ai_lint.report import Report
 
 if TYPE_CHECKING:
@@ -77,7 +81,9 @@ REF_DEF_RE = re.compile(
     re.M,
 )
 # Every spelling of a design contract path in an instruction file, matched once per file.
-MENTION_RE = re.compile(r"(?<![\w./-])((?:\.{1,2}/|[\w.-]+/)*DESIGN\.md)(?![\w-])")
+MENTION_PATTERN = r"(?<![\w./-])((?:\.{1,2}/|[\w.-]+/)*(?:%s))(?![\w-])"
+STYLE_SUFFIXES = (".css", ".scss", ".less")
+MAX_COMPARED = 200  # package.json files and stylesheets kept for the content checks, each
 MAX_LINK_LINE = 4096
 MAX_CONTRACTS = 200  # beyond this a repository is not a product: stop instead of scanning forever
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -106,28 +112,66 @@ class _Source:
 class DesignContractChecker:
     """Discover and check optional DESIGN.md contracts; records findings, never writes."""
 
+    def __init__(self) -> None:
+        self._content = DesignContentChecker()
+        self._scans: dict[Path, DesignScan] = {}  # last check_repo walk, for the later checks of the same run
+
+    @staticmethod
+    def contract_path(repo: Path, policy: dict) -> Path:
+        """Where the contract is expected: `[design] path` when it names a Markdown file inside the project (the
+        policy belongs to the scanned project, so it is not trusted), else the root DESIGN.md."""
+        raw = policy["design"]["path"]
+        default = repo / DESIGN_NAME
+        if not isinstance(raw, str) or not raw.endswith(".md") or Path(raw).is_absolute() or ".." in Path(raw).parts:
+            return default
+        try:
+            inside = DesignContractChecker._inside((repo / raw).resolve(), repo.resolve())
+        except (OSError, ValueError):
+            return default
+        return repo / raw if inside else default
+
+    def shared(self, repo: Path) -> list[Path]:
+        """The contracts found by this run's check_repo, used once; a new walk when there was none."""
+        scan = self._scans.pop(repo.resolve(), None)
+        return self.discover(repo) if scan is None else list(scan.designs)
+
+    def proposal(self, repo: Path, policy: dict) -> dict | None:
+        """An outline to review when a user interface has no contract. Nothing is written here."""
+        path = self.contract_path(repo, policy)
+        scan = self._scans.get(repo.resolve()) or self._scan(repo, path)
+        probe = Report()
+        self._content.check(repo, path, scan, self._instructions(repo, scan), policy, probe)
+        if path.exists() or not any(f.code == "DESIGN_ABSENT" for f in probe.findings):
+            return None
+        return {
+            "kind": "design-skeleton",
+            "path": path,
+            "text": self._content.skeleton(self._content.expected_sections(policy)),
+            "gain": 0,
+            "title": f"create an outline of {path.relative_to(repo).as_posix()} to fill in",
+        }
+
+    def _instructions(self, repo: Path, scan: DesignScan) -> str:
+        return "\n".join(strip_html_comments(src.text) for src in self._sources(repo, scan.designs))
+
     # -- discovery -------------------------------------------------------------------------------
     def discover(self, repo: Path) -> list[Path]:
         """Every analysable DESIGN.md under `repo`, sorted. Deterministic and bounded: hidden,
         dependency, build and cache directories are pruned, the walk stops at MAX_DEPTH, linked
         directories are not followed, git-ignored files are skipped, and a symlinked DESIGN.md is kept
         only when it resolves inside the project (once, under its own path)."""
-        return list(self._walk(repo)[0])
+        return list(self._scan(repo).designs)
 
     def external_links(self, repo: Path) -> list[Path]:
         """DESIGN.md symlinks that resolve outside the project: listed, never read."""
-        return list(self._walk(repo)[1])
+        return list(self._scan(repo).external)
 
-    def _walk(self, repo: Path) -> tuple[list[Path], list[Path]]:
-        designs, external, _aliases = self._scan(repo)
-        return designs, external
-
-    def _scan(self, repo: Path) -> tuple[list[Path], list[Path], dict[Path, list[Path]]]:
-        """(contracts, symlinks out of the project, aliases). Each target is kept once, under its real
-        path when the tree has it, with every symlink spelling recorded as an alias."""
+    def _scan(self, repo: Path, contract: Path | None = None) -> DesignScan:
+        """One walk. Each contract target is kept once, under its real path when the tree has it, with
+        every symlink spelling recorded as an alias. `contract` adds a configured path with another name."""
+        scan = DesignScan()
         key = repo.resolve()
         by_target: dict[Path, list[Path]] = {}
-        external: list[Path] = []
         base = len(Path(os.path.normpath(repo)).parts)
         git = (repo / ".git").exists()
         for directory, dirs, files in os.walk(repo, followlinks=False):
@@ -135,12 +179,13 @@ class DesignContractChecker:
             depth = len(Path(os.path.normpath(here)).parts) - base
             keep = sorted(d for d in dirs if not d.startswith(".") and d not in SKIPPED_DIRS)
             dirs[:] = keep if depth < MAX_DEPTH else []
+            self._keep_compared(here, files, scan)
             if DESIGN_NAME not in files:
                 continue
             path = here / DESIGN_NAME
             target = path.resolve()
             if not self._inside(target, key):
-                external.append(path)
+                scan.external.append(path)
                 continue
             if not target.is_file():
                 continue
@@ -152,14 +197,31 @@ class DesignContractChecker:
             if len(by_target) >= MAX_CONTRACTS:
                 log(1, f"{repo}: {MAX_CONTRACTS} design contracts found, the rest is not scanned", 1)
                 break
-        designs: list[Path] = []
-        aliases: dict[Path, list[Path]] = {}
+        if contract is not None and self._is_extra(repo, contract, git, by_target):
+            by_target[contract.resolve()] = [contract]
         for paths in by_target.values():
             real = [p for p in paths if not p.is_symlink()]
             kept = sorted(real or paths)[0]
-            designs.append(kept)
-            aliases[kept] = sorted(p for p in paths if p != kept)
-        return sorted(designs), sorted(external), aliases
+            scan.designs.append(kept)
+            scan.aliases[kept] = sorted(p for p in paths if p != kept)
+        scan.designs.sort()
+        scan.external.sort()
+        return scan
+
+    @staticmethod
+    def _keep_compared(here: Path, files: list[str], scan: DesignScan) -> None:
+        """Remember the files the content checks compare a contract with, up to MAX_COMPARED of each."""
+        if "package.json" in files and len(scan.packages) < MAX_COMPARED:
+            scan.packages.append(here / "package.json")
+        styles = sorted(here / name for name in files if name.endswith(STYLE_SUFFIXES))
+        scan.styles += styles[: MAX_COMPARED - len(scan.styles)]
+
+    @staticmethod
+    def _is_extra(repo: Path, contract: Path, git: bool, known: dict[Path, list[Path]]) -> bool:
+        """A configured contract the walk did not find by name, and that git does not ignore."""
+        if not contract.is_file() or contract.resolve() in known:
+            return False
+        return not (git and is_ignored(repo, contract.relative_to(repo).as_posix()))
 
     @staticmethod
     def _inside(path: Path, root: Path) -> bool:
@@ -171,11 +233,14 @@ class DesignContractChecker:
 
     # -- checks ----------------------------------------------------------------------------------
     def check_repo(self, repo: Path, policy: dict, rep: Report, imports_checker: InstructionChecker) -> None:
-        designs, external, aliases = self._scan(repo)
-        for link in external:
+        contract = self.contract_path(repo, policy)
+        scan = self._scans[repo.resolve()] = self._scan(repo, contract)
+        designs, aliases = scan.designs, scan.aliases
+        for link in scan.external:
             rep.add("info", "DESIGN_EXTERNAL", link, "symlink to a file outside the project: not analysed")
+        self._content.check(repo, contract, scan, self._instructions(repo, scan), policy, rep)
         if not designs:
-            return  # a contract is optional: absence is not a finding
+            return  # without a user interface a contract is optional: absence is not a finding
         rep.stats["design contracts"] = rep.stats.get("design contracts", 0) + len(designs)
         pol = policy["instructions"]
         for path in designs:
@@ -266,11 +331,12 @@ class DesignContractChecker:
                 if hit is not None:
                     src.imports.add(hit)
         body = strip_html_comments(src.text)
+        names = "|".join(sorted({re.escape(Path(key).name) for key in index} | {re.escape(DESIGN_NAME)}))
         scope = self._scope_dir(repo, src.path)
         own = os.path.normpath(src.path)
-        for spelling in set(MENTION_RE.findall(body)):
+        for spelling in set(re.findall(MENTION_PATTERN % names, body)):
             # A bare name points at the file's scope; a path is relative to the file, then to the root.
-            bases = (scope,) if spelling == DESIGN_NAME else (src.path.parent, repo)
+            bases = (scope,) if "/" not in spelling else (src.path.parent, repo)
             for base_dir in bases:
                 hit = index.get(os.path.normpath(base_dir / spelling))
                 if hit is not None and os.path.normpath(hit) != own:

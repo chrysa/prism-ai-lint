@@ -88,11 +88,6 @@ def _package_scripts(package: Path) -> set[str] | None:
     return set(scripts) if isinstance(scripts, dict) else set()
 
 
-def design_files(repo: Path) -> list[Path]:
-    """Optional design contracts, with the exclusions and symlink handling of the design checker."""
-    return DESIGN_CONTRACTS.discover(repo)
-
-
 def _nearest(repo: Path, doc: Path, name: str) -> Path | None:
     """The `name` file closest to `doc`, walking up to the repository root: a nested contract's
     `npm run x` or `make y` refers to its own package, not to the root one."""
@@ -115,7 +110,7 @@ class ClaudeFilesChecker:
 
     # -- dead references -------------------------------------------------------------------------
     def _instruction_paths(self, repo: Path) -> list[Path]:
-        paths = [repo / name for name in INSTRUCTION_FILES] + design_files(repo)
+        paths = [repo / name for name in INSTRUCTION_FILES] + DESIGN_CONTRACTS.shared(repo)
         rules = repo / ".claude" / "rules"
         if rules.is_dir():
             paths += sorted(rules.rglob("*.md"))
