@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from prism_ai_lint._runtime import MAX_READ_BYTES
 from prism_ai_lint.desktop_checker import DesktopChecker
 
 WEB_DEPS = frozenset({"react", "next", "vue", "nuxt", "svelte", "@angular/core", "solid-js", "preact"})
@@ -93,8 +95,9 @@ class ProjectProfiler:
             package = json.loads(pkg)
         except (ValueError, RecursionError):
             package = {}
-        stack["scripts"] = package.get("scripts") or {}
-        deps = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})}
+        scripts = package.get("scripts") if isinstance(package, dict) else None
+        stack["scripts"] = scripts if isinstance(scripts, dict) else {}
+        deps = self._dependencies(self.repo / "package.json")
         stack["pm"] = self._package_manager()
         stack["web_ui"] = any(d in deps for d in ("react", "next", "vue", "svelte", "vite", "@angular/core"))
         stack["sentry"] = any(d.startswith("@sentry/") for d in deps)
@@ -206,6 +209,9 @@ class ProjectProfiler:
     @staticmethod
     def _read_text(path: Path) -> str | None:
         try:
+            found = path.stat()  # a link to a device would block or flood the read
+            if not stat.S_ISREG(found.st_mode) or found.st_size > MAX_READ_BYTES:
+                return None
             return path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None

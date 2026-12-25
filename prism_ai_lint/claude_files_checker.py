@@ -11,12 +11,12 @@ import json
 import re
 from pathlib import Path
 
+from prism_ai_lint._markup import split_fences
 from prism_ai_lint._runtime import read_text
 from prism_ai_lint.design_contract_checker import DesignContractChecker
 from prism_ai_lint.report import Report
 
 INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md")
-FENCE_RE = re.compile(r"^(```|~~~)[^\n]*\n(.*?)^\1[ \t]*$", re.S | re.M)
 INLINE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 MAKE_RE = re.compile(r"(?:^|[\s;&|(])make\s+([A-Za-z][\w.-]*)")
 SCRIPT_RE = re.compile(r"(?:^|[\s;&|(])(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)")
@@ -133,8 +133,7 @@ class ClaudeFilesChecker:
             if not text:
                 continue
             targets, scripts = self._commands(repo, path)
-            fences = [m.group(2) for m in FENCE_RE.finditer(text)]
-            prose = FENCE_RE.sub("", text)
+            fences, prose = split_fences(text)
             inline = [m.group(1) for m in INLINE_RE.finditer(prose)]
             dead: list[str] = []
             for span in fences + inline:
