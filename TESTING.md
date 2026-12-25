@@ -6,7 +6,7 @@ How this repo is tested and what "green" means. Structure: [ARCHITECTURE.md](ARC
 
 - `make test` — the pytest suite (`tests/`, ~30 files).
 - `make check` — lint + typecheck + test; the gate before declaring work done.
-- `make cov` — tests with coverage, floor 60% (target 90%).
+- `make cov` — tests with coverage, floor 85% (target 90%).
 - `make selfcheck` — runs prism-ai-lint on its own repo (see below).
 - `make docker-test` — the suite in `python:3.14-slim`, the CI entry point.
 
@@ -44,6 +44,18 @@ Expected terminal line: `traces in repo: 0`.
 - Tests are unannotated (mypy checks `prism_ai_lint.py` / `prism-ai-lint.py`, not `tests/`).
 - Keep fixtures minimal and hermetic; never touch the developer's real `~/.claude*`.
 - Do not lower the coverage floor to make a change pass.
+
+## Quality floors
+
+| Gate | Floor | Where | How to raise it |
+| ---- | ----- | ----- | --------------- |
+| Coverage, whole package | 85% | `ci.yml`, `make cov` | add tests, then raise `--fail-under` in both places |
+| Coverage, guard and scope modules | 90% | `ci.yml` | same; `apply`, the permission checks and the secret scan still live in `_engine.py` and count in the package floor until they are extracted |
+| mypy codes | `no-any-return`, `attr-defined`, `index`, `arg-type`, `assignment` enforced | `pyproject.toml` | remove a code from `disable_error_code`; never add one |
+| `noqa` comments in the package | `BUDGET` | `tests/test_noqa_budget.py` | split the function, then lower `BUDGET`; the test fails in both directions |
+
+The `install` CI job builds the wheel, installs it, scans a sample project with the package index disabled, and
+installs from git, on Linux and Windows with Python 3.13 and 3.14.
 
 ## Report-only checkers
 

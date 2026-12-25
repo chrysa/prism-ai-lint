@@ -46,14 +46,14 @@ test:  ## Run the test suite
 
 dev: install pre-commit-install  ## Set up a dev environment (deps + git hooks)
 
-cov:  ## Tests with coverage incl. CLI subprocesses (floor 60%, target 90%)
+cov:  ## Tests with coverage incl. CLI subprocesses (floor 85%, target 90%)
 	@rm -f .coverage .coverage.*
 	@mkdir -p $(REPORTS_DIR)
 	@COVERAGE_RUN=1 COVERAGE_FILE=$(CURDIR)/.coverage $(PY) -m coverage run \
 		--parallel-mode --rcfile=$(CURDIR)/pyproject.toml -m pytest -q
 	@COVERAGE_FILE=$(CURDIR)/.coverage $(PY) -m coverage combine --rcfile=$(CURDIR)/pyproject.toml
 	@COVERAGE_FILE=$(CURDIR)/.coverage $(PY) -m coverage report --rcfile=$(CURDIR)/pyproject.toml \
-		--fail-under=60
+		--fail-under=85
 	@COVERAGE_FILE=$(CURDIR)/.coverage $(PY) -m coverage xml --rcfile=$(CURDIR)/pyproject.toml \
 		-o $(REPORTS_DIR)/coverage.xml
 
