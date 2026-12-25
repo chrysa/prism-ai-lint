@@ -36,6 +36,15 @@ def linter_module():
     return _load_module()
 
 
+def _cli_command(*args: str) -> list[str]:
+    """The CLI call. Under coverage it goes through `coverage run --parallel`, so the subprocess is measured too;
+    the outer `coverage combine` merges the data."""
+    launcher = [sys.executable]
+    if os.environ.get("COVERAGE_RUN"):
+        launcher += ["-m", "coverage", "run", "--parallel-mode", "--rcfile", str(ROOT / "pyproject.toml")]
+    return [*launcher, str(SCRIPT), *args]
+
+
 def _git(path: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-C", str(path), *args],
@@ -211,22 +220,7 @@ def env(tmp_path, monkeypatch):
     e.repos = repos
 
     def run(*args: str, expect_ok: bool = False):
-        # Under coverage, launch the CLI through `coverage run --parallel` so the
-        # subprocess is measured too; the outer `coverage combine` merges the data.
-        if os.environ.get("COVERAGE_RUN"):
-            cmd = [
-                sys.executable,
-                "-m",
-                "coverage",
-                "run",
-                "--parallel-mode",
-                "--rcfile",
-                str(ROOT / "pyproject.toml"),
-                str(SCRIPT),
-                *args,
-            ]
-        else:
-            cmd = [sys.executable, str(SCRIPT), *args]
+        cmd = _cli_command(*args)
         proc = subprocess.run(
             cmd,
             capture_output=True,
@@ -279,7 +273,7 @@ def sec_box(tmp_path, monkeypatch):
 
     def run(*args: str, stdin: str | None = None, timeout: float = 120):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+            _cli_command(*args),
             capture_output=True,
             text=True,
             input=stdin,

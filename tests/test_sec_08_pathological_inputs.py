@@ -59,3 +59,33 @@ def test_huge_integer_in_settings_does_not_crash(sec_box):
     repo = sec_box.make_repo({".claude/settings.json": '{"a": ' + "1" * 5000 + "}\n"})
     proc = sec_box.run(str(repo), "--no-cli", "--no-history", "--format", "json")
     assert proc.returncode in (0, 1), proc.stderr[-2000:]
+
+
+HOSTILE_JSON = "[" * 200_000
+PROJECT_JSON = (
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    "hooks/hooks.json",
+    ".mcp.json",
+    ".codex/hooks.json",
+    ".vscode/mcp.json",
+    ".cursor/mcp.json",
+    "package.json",
+)
+USER_JSON = (".claude/settings.json", ".claude/keybindings.json", ".claude.json", ".codex/hooks.json")
+
+
+def test_hostile_nesting_in_every_json_file_never_crashes_the_scan(sec_box):
+    """SEC-08: whichever JSON file is hostile, project or user scope, the run reports and ends; nothing is rewritten."""
+    repo = sec_box.make_repo({"AGENTS.md": "# x\n", **dict.fromkeys(PROJECT_JSON, HOSTILE_JSON)})
+    for rel in USER_JSON:
+        target = sec_box.home / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(HOSTILE_JSON, encoding="utf-8")
+    before = sec_box.snapshot(repo)
+    proc = sec_box.run(str(repo), "--user", "--fix", "--generate", "--align", "--no-history", "--no-update-check")
+    assert proc.returncode == 1
+    after = sec_box.snapshot(repo)
+    assert {rel: after[rel] for rel in PROJECT_JSON} == {rel: before[rel] for rel in PROJECT_JSON}
