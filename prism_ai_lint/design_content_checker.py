@@ -75,8 +75,7 @@ class DesignContentChecker:
         main = contract if contract in texts else scan.designs[0]
         self._sections(main, texts, policy, rep)
         self._accessibility(repo, main, texts, scan, rep)
-        for path, text in texts.items():
-            self._tokens(repo, path, text, scan, rep)
+        self._tokens(repo, texts, scan, rep)
 
     # -- sections --------------------------------------------------------------------------------
     @staticmethod
@@ -144,20 +143,27 @@ class DesignContentChecker:
                     values.setdefault(name, set()).add(self._colour(value))
         return values
 
-    def _tokens(self, repo: Path, path: Path, text: str, scan: DesignScan, rep: Report) -> None:
+    def _stated(self, text: str) -> dict[str, set[str]]:
+        """Property -> the hex colours a contract gives it."""
         stated: dict[str, set[str]] = {}
         for name, value in TOKEN_RULE_RE.findall(text):
             if (colour := self._colour(value)) is not None:
                 stated.setdefault(name, set()).add(colour)
-        if not stated:
-            return
-        for name, values in sorted(self._declared(repo, scan, set(stated)).items()):
-            if None in values or values & stated[name]:
-                continue
-            rep.add(
-                "info",
-                "DESIGN_CONTRADICTION",
-                path,
-                f"{name}: {'/'.join(sorted(stated[name]))} here, "
-                f"{'/'.join(sorted(v for v in values if v))} in the stylesheets",
-            )
+        return stated
+
+    def _tokens(self, repo: Path, texts: dict[Path, str], scan: DesignScan, rep: Report) -> None:
+        contracts = {path: self._stated(text) for path, text in texts.items()}
+        names = {name for stated in contracts.values() for name in stated}
+        declared = self._declared(repo, scan, names) if names else {}  # stylesheets are read once for all contracts
+        for path, stated in contracts.items():
+            for name in sorted(stated.keys() & declared.keys()):
+                values = declared[name]
+                if None in values or values & stated[name]:
+                    continue
+                rep.add(
+                    "info",
+                    "DESIGN_CONTRADICTION",
+                    path,
+                    f"{name}: {'/'.join(sorted(stated[name]))} here, "
+                    f"{'/'.join(sorted(v for v in values if v))} in the stylesheets",
+                )

@@ -180,7 +180,7 @@ from prism_ai_lint.plugin_trust import PluginTrust
 from prism_ai_lint.portfolio_checker import PortfolioChecker
 from prism_ai_lint.project_profile import ProjectProfiler
 from prism_ai_lint.reference_freshness import ReferenceFreshness
-from prism_ai_lint.report import Report, configure_report_context
+from prism_ai_lint.report import Report, configure_report_context, printable
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
@@ -1010,6 +1010,24 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _typed_policy(default: dict, override: dict, prefix: str) -> dict:
+    """The override without the values whose type differs from the default's: the file belongs to the scanned
+    project, and a table replaced by a string would stop the scan. Unknown keys are kept."""
+    out = {}
+    for key, value in override.items():
+        base = default.get(key)
+        if isinstance(base, dict) and isinstance(value, dict):
+            out[key] = _typed_policy(base, value, f"{prefix}{key}.")
+        elif base is None or type(value) is type(base) or (type(base) is float and type(value) is int):
+            out[key] = value
+        else:
+            print(
+                f"warning: policy key {printable(prefix + key)!r} ignored: expected {type(base).__name__}",
+                file=sys.stderr,
+            )
+    return out
+
+
 def load_policy(path: Path | None, repos: list[Path]) -> dict:
     # Prefer .prism-ai-lint.toml; accept the former .ai-lint.toml / .claude-lint.toml / .agent-lint.toml names too.
     candidates = (
@@ -1027,7 +1045,7 @@ def load_policy(path: Path | None, repos: list[Path]) -> dict:
             if c.name != ".prism-ai-lint.toml" and not path:
                 print(f"warning: {c} is a former policy name; rename it to .prism-ai-lint.toml", file=sys.stderr)
             with c.open("rb") as fh:
-                policy = deep_merge(policy, tomllib.load(fh))
+                policy = deep_merge(policy, _typed_policy(DEFAULT_POLICY, tomllib.load(fh), ""))
             source = str(c)
             break
     ref = policy.get("reference", {})
@@ -4967,8 +4985,8 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
     path = Path(p["path"])
     text = read_text(path) or ""
     if p["kind"] == "design-skeleton":
-        if path.exists():
-            raise FileExistsError(f"{path} already exists; it is never overwritten")
+        if DESIGN_CONTRACTS.occupied(Path(p["root"]), path):
+            raise FileExistsError(f"{path} already exists or is behind a link; it is never overwritten")
         return {path: ("", p["text"])}
     if p["kind"] == "rule-paths":
         return {path: (text, set_frontmatter(text, {"paths": p["glob"]}))}
@@ -5159,7 +5177,7 @@ def render_proposals(props: list[dict], color: bool) -> str:
     lines = [f"{b}RESTRUCTURE{r0}  {len(props)} proposal(s), up to ~{total} tokens less per session (apply with -i)"]
     for p in props[:12]:
         gain = f"~{p['gain']} tok/session" if p["gain"] else "per-use"
-        lines.append(f"  - {p['title']}  [{gain}]")
+        lines.append(f"  - {printable(p['title'])}  [{gain}]")
     if len(props) > 12:  # noqa: PLR2004
         lines.append(f"  ... {len(props) - 12} more (all listed in --format json)")
     return "\n".join(lines)
@@ -5789,7 +5807,7 @@ def render_brief(rep: Report, fixed: list[Finding], fix: bool, repos_count: int,
                         if p["gain"]
                         else _loc("chargé seulement à l'usage", "loaded only when used")
                     )
-                    rows.append(f"     - {proposal_desc(p)} ({gain_txt})")
+                    rows.append(f"     - {printable(proposal_desc(p))} ({gain_txt})")
         if rows:
             out += ["", f"{b}{section_titles()[section]}{r0}", *rows]
     rest = [f for f in rep.findings if f.code not in shown]

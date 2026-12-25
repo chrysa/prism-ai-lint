@@ -81,8 +81,9 @@ REF_DEF_RE = re.compile(
     re.M,
 )
 # Every spelling of a design contract path in an instruction file, matched once per file.
-MENTION_PATTERN = r"(?<![\w./-])((?:\.{1,2}/|[\w.-]+/)*(?:%s))(?![\w-])"
+MENTION_PATTERN = r"(?<![\w./-])((?:[\w.-]+/)*(?:%s))(?![\w-])"
 STYLE_SUFFIXES = (".css", ".scss", ".less")
+MAX_PATH = 200  # characters of a configured contract path
 MAX_COMPARED = 200  # package.json files and stylesheets kept for the content checks, each
 MAX_LINK_LINE = 4096
 MAX_CONTRACTS = 200  # beyond this a repository is not a product: stop instead of scanning forever
@@ -122,7 +123,9 @@ class DesignContractChecker:
         policy belongs to the scanned project, so it is not trusted), else the root DESIGN.md."""
         raw = policy["design"]["path"]
         default = repo / DESIGN_NAME
-        if not isinstance(raw, str) or not raw.endswith(".md") or Path(raw).is_absolute() or ".." in Path(raw).parts:
+        if not isinstance(raw, str) or not raw.endswith(".md") or not raw.isprintable() or len(raw) > MAX_PATH:
+            return default
+        if Path(raw).is_absolute() or {"..", ".git"} & set(Path(raw).parts):
             return default
         try:
             inside = DesignContractChecker._inside((repo / raw).resolve(), repo.resolve())
@@ -141,15 +144,21 @@ class DesignContractChecker:
         scan = self._scans.get(repo.resolve()) or self._scan(repo, path)
         probe = Report()
         self._content.check(repo, path, scan, self._instructions(repo, scan), policy, probe)
-        if path.exists() or not any(f.code == "DESIGN_ABSENT" for f in probe.findings):
+        if self.occupied(repo, path) or not any(f.code == "DESIGN_ABSENT" for f in probe.findings):
             return None
         return {
             "kind": "design-skeleton",
             "path": path,
+            "root": repo,
             "text": self._content.skeleton(self._content.expected_sections(policy)),
             "gain": 0,
             "title": f"create an outline of {path.relative_to(repo).as_posix()} to fill in",
         }
+
+    @staticmethod
+    def occupied(repo: Path, path: Path) -> bool:
+        """True when an outline must not be written there: something exists, or a link is on the way."""
+        return os.path.lexists(path) or path.parent.resolve() != repo.resolve() / path.parent.relative_to(repo)
 
     def _instructions(self, repo: Path, scan: DesignScan) -> str:
         return "\n".join(strip_html_comments(src.text) for src in self._sources(repo, scan.designs))
