@@ -11,12 +11,12 @@ import json
 import re
 from pathlib import Path
 
+from prism_ai_lint._markup import split_fences
 from prism_ai_lint._runtime import read_text
 from prism_ai_lint.design_contract_checker import DesignContractChecker
 from prism_ai_lint.report import Report
 
 INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md")
-FENCE_RE = re.compile(r"^(```|~~~)[^\n]*\n(.*?)^\1[ \t]*$", re.S | re.M)
 INLINE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 MAKE_RE = re.compile(r"(?:^|[\s;&|(])make\s+([A-Za-z][\w.-]*)")
 SCRIPT_RE = re.compile(r"(?:^|[\s;&|(])(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)")
@@ -88,11 +88,6 @@ def _package_scripts(package: Path) -> set[str] | None:
     return set(scripts) if isinstance(scripts, dict) else set()
 
 
-def design_files(repo: Path) -> list[Path]:
-    """Optional design contracts, with the exclusions and symlink handling of the design checker."""
-    return DESIGN_CONTRACTS.discover(repo)
-
-
 def _nearest(repo: Path, doc: Path, name: str) -> Path | None:
     """The `name` file closest to `doc`, walking up to the repository root: a nested contract's
     `npm run x` or `make y` refers to its own package, not to the root one."""
@@ -115,7 +110,7 @@ class ClaudeFilesChecker:
 
     # -- dead references -------------------------------------------------------------------------
     def _instruction_paths(self, repo: Path) -> list[Path]:
-        paths = [repo / name for name in INSTRUCTION_FILES] + design_files(repo)
+        paths = [repo / name for name in INSTRUCTION_FILES] + DESIGN_CONTRACTS.shared(repo)
         rules = repo / ".claude" / "rules"
         if rules.is_dir():
             paths += sorted(rules.rglob("*.md"))
@@ -138,8 +133,7 @@ class ClaudeFilesChecker:
             if not text:
                 continue
             targets, scripts = self._commands(repo, path)
-            fences = [m.group(2) for m in FENCE_RE.finditer(text)]
-            prose = FENCE_RE.sub("", text)
+            fences, prose = split_fences(text)
             inline = [m.group(1) for m in INLINE_RE.finditer(prose)]
             dead: list[str] = []
             for span in fences + inline:

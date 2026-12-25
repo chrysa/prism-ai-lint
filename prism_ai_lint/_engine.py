@@ -155,6 +155,7 @@ from prism_ai_lint.config_flags import ConfigFlags
 from prism_ai_lint.content_validation import CriticalContentValidator as CriticalContentValidator
 from prism_ai_lint.contradiction_checker import ContradictionChecker
 from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
+from prism_ai_lint.design_messages import DESIGN_BRIEF_EN, DESIGN_BRIEF_FR, DESIGN_HINTS
 from prism_ai_lint.desktop_checker import DesktopChecker
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
@@ -179,7 +180,7 @@ from prism_ai_lint.plugin_trust import PluginTrust
 from prism_ai_lint.portfolio_checker import PortfolioChecker
 from prism_ai_lint.project_profile import ProjectProfiler
 from prism_ai_lint.reference_freshness import ReferenceFreshness
-from prism_ai_lint.report import Report, configure_report_context
+from prism_ai_lint.report import Report, configure_report_context, printable
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
@@ -439,6 +440,8 @@ DEFAULT_POLICY: dict[str, Any] = {
         "extra_agent_fields": [],
         "docs_checked": "",
     },
+    # Design contract of a project with a user interface: where it lives, and the sections to expect in it (opt-in).
+    "design": {"path": "DESIGN.md", "sections": []},
     "freshness": {"max_age_days": 120},  # older reference data is reported (REFERENCE_STALE); 0 turns it off
     "memory": {"max_lines": 200, "max_bytes": 25_000},
     # Repository-specific files that need human validation in guarded sessions, on top of the
@@ -1007,6 +1010,24 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _typed_policy(default: dict, override: dict, prefix: str) -> dict:
+    """The override without the values whose type differs from the default's: the file belongs to the scanned
+    project, and a table replaced by a string would stop the scan. Unknown keys are kept."""
+    out = {}
+    for key, value in override.items():
+        base = default.get(key)
+        if isinstance(base, dict) and isinstance(value, dict):
+            out[key] = _typed_policy(base, value, f"{prefix}{key}.")
+        elif base is None or type(value) is type(base) or (type(base) is float and type(value) is int):
+            out[key] = value
+        else:
+            print(
+                f"warning: policy key {printable(prefix + key)!r} ignored: expected {type(base).__name__}",
+                file=sys.stderr,
+            )
+    return out
+
+
 def load_policy(path: Path | None, repos: list[Path]) -> dict:
     # Prefer .prism-ai-lint.toml; accept the former .ai-lint.toml / .claude-lint.toml / .agent-lint.toml names too.
     candidates = (
@@ -1024,7 +1045,7 @@ def load_policy(path: Path | None, repos: list[Path]) -> dict:
             if c.name != ".prism-ai-lint.toml" and not path:
                 print(f"warning: {c} is a former policy name; rename it to .prism-ai-lint.toml", file=sys.stderr)
             with c.open("rb") as fh:
-                policy = deep_merge(policy, tomllib.load(fh))
+                policy = deep_merge(policy, _typed_policy(DEFAULT_POLICY, tomllib.load(fh), ""))
             source = str(c)
             break
     ref = policy.get("reference", {})
@@ -1733,6 +1754,7 @@ _SKILLS = SkillAgentChecker(_INSTRUCTIONS)
 _MCP = McpChecker(_SECRETS)
 _CODEX = CodexChecker(_SECRETS)
 HINTS.update(CODEX_HINTS)
+HINTS.update(DESIGN_HINTS)
 
 
 # --------------------------------------------------------------------------- #
@@ -4892,6 +4914,9 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                     }
                 )
 
+    if state.generate:
+        props += [p for r in repos if (p := DESIGN_CONTRACTS.proposal(r, policy))]
+
     def _applicable(p: dict) -> bool:
         # Drop proposals whose targets can't be written (symlinked / synced stores),
         # so the interactive review never offers a move or edit that will fail.
@@ -4955,10 +4980,14 @@ def _procedure_skill_path(path: Path, title: str) -> Path:
 
 def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
     """Preview exact text changes for restructuring critical instruction content."""
-    if p["kind"] not in ("rule-paths", "procedure-to-skill"):
+    if p["kind"] not in ("rule-paths", "procedure-to-skill", "design-skeleton"):
         return {}
     path = Path(p["path"])
     text = read_text(path) or ""
+    if p["kind"] == "design-skeleton":
+        if DESIGN_CONTRACTS.occupied(Path(p["root"]), path):
+            raise FileExistsError(f"{path} already exists or is behind a link; it is never overwritten")
+        return {path: ("", p["text"])}
     if p["kind"] == "rule-paths":
         return {path: (text, set_frontmatter(text, {"paths": p["glob"]}))}
     sections = _sections(text)
@@ -5017,7 +5046,7 @@ def apply_proposal(
         return _apply_split_proposal(p, policy, restore)
     if kind == "command-to-skill":
         return _apply_command_proposal(p, restore)
-    if kind in ("rule-paths", "procedure-to-skill"):
+    if kind in ("rule-paths", "procedure-to-skill", "design-skeleton"):
         return _apply_text_proposal(p, policy, restore, expected_edits)
     return "unsupported"
 
@@ -5135,6 +5164,8 @@ def _apply_text_proposal(
     _apply_proposal_edits(edits, restore)
     if kind == "rule-paths":
         return f"rule loads only for {p['glob']}"
+    if kind == "design-skeleton":
+        return f"outline written to {Path(p['path']).name}; fill it in, then point to it from an instruction file"
     return f"section moved to skill /{slugify(p['section'])[:40]}; review its description"
 
 
@@ -5146,7 +5177,7 @@ def render_proposals(props: list[dict], color: bool) -> str:
     lines = [f"{b}RESTRUCTURE{r0}  {len(props)} proposal(s), up to ~{total} tokens less per session (apply with -i)"]
     for p in props[:12]:
         gain = f"~{p['gain']} tok/session" if p["gain"] else "per-use"
-        lines.append(f"  - {p['title']}  [{gain}]")
+        lines.append(f"  - {printable(p['title'])}  [{gain}]")
     if len(props) > 12:  # noqa: PLR2004
         lines.append(f"  ... {len(props) - 12} more (all listed in --format json)")
     return "\n".join(lines)
@@ -5583,6 +5614,8 @@ BRIEF_EN = {
 
 BRIEF_FR.update(CODEX_BRIEF_FR)
 BRIEF_EN.update(CODEX_BRIEF_EN)
+BRIEF_FR.update(DESIGN_BRIEF_FR)
+BRIEF_EN.update(DESIGN_BRIEF_EN)
 SECTION_TITLES_EN = {
     "security": "1. SECURITY AND PORTFOLIO RULES (handle first)",
     "broken": "2. BROKEN: configured but not working",
@@ -5620,6 +5653,8 @@ def proposal_fr(p: dict) -> str:  # noqa: PLR0911
         return f"limiter la règle {path} aux fichiers {p['glob']}"
     if k == "procedure-to-skill":
         return f"sortir la section « {p['section']} » de {path} dans un skill"
+    if k == "design-skeleton":
+        return f"créer un plan de {path}, à compléter"
     return p["title"]
 
 
@@ -5772,7 +5807,7 @@ def render_brief(rep: Report, fixed: list[Finding], fix: bool, repos_count: int,
                         if p["gain"]
                         else _loc("chargé seulement à l'usage", "loaded only when used")
                     )
-                    rows.append(f"     - {proposal_desc(p)} ({gain_txt})")
+                    rows.append(f"     - {printable(proposal_desc(p))} ({gain_txt})")
         if rows:
             out += ["", f"{b}{section_titles()[section]}{r0}", *rows]
     rest = [f for f in rep.findings if f.code not in shown]
@@ -7933,6 +7968,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     state.verbosity, state.scaffold, state.show_all = args.verbose, not args.no_scaffold, args.all
     state.show_diff = args.diff
     state.align = args.align
+    state.generate = args.generate
     CHANGE_LOG.clear()
     state.min_level = args.min_level
     # Progress bar by default: interactive stderr, no -v (which logs per repo),

@@ -75,6 +75,10 @@ extra_skill_fields = []
 extra_agent_fields = []
 docs_checked = ""
 
+[design]
+path = "DESIGN.md"
+sections = []
+
 [freshness]
 max_age_days = 120
 
