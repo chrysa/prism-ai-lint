@@ -49,7 +49,8 @@ deny and the guard hook; it never copies MCP servers, skills, subagents or instr
 **rtk and llmtrim** (when present): installation, hook, permission routing, dead route agents.
 
 Run `prism-ai-lint --dump-reference` to see the documentation snapshot the checks compare against.
-Unknown keys are reported as info, never as errors.
+Unknown keys are reported as info, never as errors. Each group of that data has a source page and a date;
+`REFERENCE_STALE` (info) tells you when a group is older than `[freshness] max_age_days`.
 
 ## Design contracts
 

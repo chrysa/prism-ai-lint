@@ -300,7 +300,7 @@ CI runs Python toolchain directly (no `make`): `ruff`, `mypy`, `pytest`, self-ch
 
 ## Limits
 
-- Reference data is a snapshot (2026-10, checked against the official settings, hooks, sub-agents and skills pages); unknown keys flagged as info, never errors.
+- Reference data is a snapshot (2026-12); each group carries its source page and date (`--dump-reference`), and `REFERENCE_STALE` reports groups older than `[freshness] max_age_days` (120). Unknown keys are flagged as info, never errors.
 - Codex snapshot: 2026-11 (config reference, `config-schema.json`, hooks, rules, subagents, AGENTS.md and skills pages). A Codex hook that crashes or times out does not block the tool call: the guard can only fail closed on errors it catches (exit 2).
 - Guard's shell check is heuristic; rely on the sandbox for OS-level boundary.
 - Permission rules alone are not a security boundary; the sandbox is.

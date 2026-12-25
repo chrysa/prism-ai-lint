@@ -4,6 +4,16 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-053 · Reference data is sourced and dated per group, and its age is reported
+`REFERENCE_SOURCES` (`_reference.py`) gives each group of documented constants its page and the date it was last
+compared with it; a test fails when a documented constant has no group. `--dump-reference` prints the groups, JSON
+output carries `reference_observed` (the oldest date), and past `[freshness] max_age_days` (120, `0` = off)
+`REFERENCE_STALE` (info) names the stale groups. `scripts/reference_ages.py` lists them by age. The date used is UTC
+today, or `SOURCE_DATE_EPOCH` for reproducible runs. Nothing is fetched at run time. The 2026-12-25 comparison added
+settings keys, 14 tools, `Interrupt`, `PreSkillShellCommand` and three subagent fields, and moved the model lineup.
+It also took `forceLoginMethod` and `forceLoginOrgUUID` out of `PROJECT_DEAD_KEYS`: the reference now gives them
+project scope, so `--fix` was deleting a login restriction that applies. **Why:** one month constant for everything
+hid that kind of drift. **Reverse when:** the vendors publish a versioned schema that can be embedded as is.
 ## D-052 · A static tool registry states what each mode does per agent tool
 `--list-tools` (text table or `--format json`, `tool_registry_schema_version: 1`) lists claude-code, codex,
 agents-md, gemini-cli, cursor, github-copilot and windsurf with the files read and the audit, fix, align, guard and
@@ -498,7 +508,5 @@ This is non-negotiable — see [docs/FIXER_POLICY.md](docs/FIXER_POLICY.md) and
   repo-local (clone + run; `make docker-test` only for CI). Revisit if external adoption grows.
 - Cursor `.cursor/rules/*.mdc` frontmatter and size are checked (`CURSOR_*`); whether the
   other Cursor files need checks is open.
-- The docs snapshot in `_reference.py` is dated 2026-09. The October 2026 changes (headless
-  default permission mode, `Task(Name)` rules) come from the public changelog and third-party
-  roundups: refresh the snapshot from the official settings page, with the date, before
-  treating `HEADLESS_NO_PERMISSION_MODE` as more than a hint.
+- The `permission-rules` group was last compared with its page on 2026-10-11. Read that page again before treating
+  `HEADLESS_NO_PERMISSION_MODE` or `Task(Name)` rules as more than a hint.

@@ -190,6 +190,12 @@ def _isolate_codex_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex") / "absent"))
 
 
+@pytest.fixture(autouse=True)
+def _fixed_reference_date(monkeypatch):
+    """Pin the date used for reference-data age (REFERENCE_STALE), here and in CLI subprocesses: 2026-12-26."""
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1798243200")
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """Full miniature environment. Returns an object with home, cfg, repos and a
