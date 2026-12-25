@@ -83,7 +83,7 @@ def _package_scripts(package: Path) -> set[str] | None:
         return None
     try:
         scripts = json.loads(text).get("scripts")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return None
     return set(scripts) if isinstance(scripts, dict) else set()
 

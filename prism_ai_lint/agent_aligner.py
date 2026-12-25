@@ -130,7 +130,7 @@ class AgentAligner:
             return {}
         try:
             data = lenient_json(raw)[0]
-        except ValueError:
+        except (ValueError, RecursionError):
             return {}
         return data if isinstance(data, dict) else {}
 

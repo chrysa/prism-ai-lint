@@ -57,7 +57,7 @@ def world(linter_module, tmp_path, monkeypatch):
 
     def fix(user: bool = False):
         rep = scan(user)
-        m.apply(rep)
+        m.apply(rep, roots=m.write_roots([repo]))
         return scan(user)
 
     w.scan, w.fix = scan, fix

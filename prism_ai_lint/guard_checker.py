@@ -389,11 +389,11 @@ class GuardChecker:
         JSON is normalised to an empty dict so callers can treat both as mappings."""
         try:
             o = self.lenient_json(old)[0] if old.strip() else {}
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             o = {}
         try:
             n = json.loads(new)
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             return f"guard: {label} must stay strict JSON ({e})"
         return (o if isinstance(o, dict) else {}), (n if isinstance(n, dict) else {})
 
@@ -951,7 +951,10 @@ class GuardChecker:
             signal.alarm(GUARD_DEADLINE)
         try:
             data = json.load(sys.stdin if stdin is None else stdin)
-            reason = (self.guard_check if check is None else check)(data if isinstance(data, dict) else {})
+            if isinstance(data, dict):
+                reason = (self.guard_check if check is None else check)(data)
+            else:  # a hook payload is always an object: anything else is malformed, so block (SEC-06)
+                reason = f"guard: malformed hook input (JSON {type(data).__name__}, expected an object); blocking"
         except (Exception, GuardDeadline) as e:  # noqa: BLE001
             reason = f"guard: internal error, blocking by default ({e.__class__.__name__}: {e})"
         finally:
