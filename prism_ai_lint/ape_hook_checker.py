@@ -40,9 +40,8 @@ def _prompt_commands(settings: Any) -> list[str]:
     blocks = hooks.get("UserPromptSubmit") if isinstance(hooks, dict) else None
     out: list[str] = []
     for block in blocks if isinstance(blocks, list) else []:
-        for handler in block.get("hooks", []) if isinstance(block, dict) else []:
-            if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                out.append(handler["command"])  # noqa: PERF401
+        handlers = block.get("hooks", []) if isinstance(block, dict) else []
+        out.extend(h["command"] for h in handlers if isinstance(h, dict) and isinstance(h.get("command"), str))
     return out
 
 

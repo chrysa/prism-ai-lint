@@ -183,8 +183,9 @@ class GuardChecker:
             if r in ao or any(self.covers(o, r) for o in ao):
                 continue
             parsed = self.split_rule(r)
-            if parsed and parsed[0] == "Bash" and (parsed[1] or "").startswith("rtk "):
-                plain = f"Bash({parsed[1][4:]})"
+            spec = (parsed[1] or "") if parsed else ""
+            if parsed and parsed[0] == "Bash" and spec.startswith("rtk "):
+                plain = f"Bash({spec[4:]})"
                 if plain in ao or any(self.covers(o, plain) for o in ao):
                     continue  # rtk routing of an existing rule: same scope
             v.append(f"new allow rule {r!r}")

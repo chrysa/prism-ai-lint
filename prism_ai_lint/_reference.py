@@ -433,7 +433,7 @@ HOOK_TYPES = {
     "agent": ("prompt",),
 }
 # Optional handler fields (hooks docs, 2026-12): name -> accepted type or values.
-HOOK_FIELD_TYPES = {
+HOOK_FIELD_TYPES: dict[str, type | tuple[str, ...]] = {
     "onFailure": ("block",),
     "asyncRewake": bool,
     "continueOnBlock": bool,
