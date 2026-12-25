@@ -113,6 +113,7 @@ from prism_ai_lint._reference import (
     PRIMARY_PARAMS,
     PROJECT_DEAD_KEYS,
     READONLY_BUILTINS,
+    REFERENCE_SOURCES,
     REMOVED_SETTINGS_KEYS,
     RULE_ONLY_TOOLS,
     SECRET_REDACT_RE,
@@ -177,6 +178,7 @@ from prism_ai_lint.plugin_registry import PluginRegistry
 from prism_ai_lint.plugin_trust import PluginTrust
 from prism_ai_lint.portfolio_checker import PortfolioChecker
 from prism_ai_lint.project_profile import ProjectProfiler
+from prism_ai_lint.reference_freshness import ReferenceFreshness
 from prism_ai_lint.report import Report, configure_report_context
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.secret_scan import InlineSecretScanner
@@ -437,6 +439,7 @@ DEFAULT_POLICY: dict[str, Any] = {
         "extra_agent_fields": [],
         "docs_checked": "",
     },
+    "freshness": {"max_age_days": 120},  # older reference data is reported (REFERENCE_STALE); 0 turns it off
     "memory": {"max_lines": 200, "max_bytes": 25_000},
     # Repository-specific files that need human validation in guarded sessions, on top of the
     # generic defaults (instruction files, policy files, .claude/rules). Repo-relative paths.
@@ -1865,6 +1868,10 @@ HINTS.update(
         "INSTR_DEAD_REF": (
             "An instruction file that names a missing command or file sends the agent on a search; fix or remove the line.",
             DOCS + "memory",
+        ),
+        "REFERENCE_STALE": (
+            "The linter compares your config with a dated copy of the docs; past this age a new key may look unknown.",
+            DOCS + "settings-reference",
         ),
         "DESIGN_LONG": (
             "A design contract is read whole when an agent starts UI work; past its budget, move journeys or evidence into linked files.",
@@ -5192,6 +5199,7 @@ BRIEF_FR = {
         "@import vers un fichier introuvable",
         "corriger ou retirer l'import",
     ),
+    "REFERENCE_STALE": ("other", "données de référence anciennes", "mettre à jour prism-ai-lint"),
     "DESIGN_DEAD_LINK": ("broken", "lien local mort dans un DESIGN.md", "corriger ou retirer le lien"),
     "DESIGN_EXTERNAL": ("other", "DESIGN.md lié hors du projet : non analysé", "copier le contrat dans le dépôt"),
     "DESIGN_UNREFERENCED": (
@@ -5213,7 +5221,7 @@ BRIEF_FR = {
     ),
     "SETTINGS_DEAD_KEY": (
         "broken",
-        "réglage sans effet à cet endroit (ex. forceLoginOrgUUID dans un dépôt)",
+        "réglage sans effet à cet endroit (ex. claudeMd dans un dépôt)",
         "le retirer",
     ),
     "MISPLACED": (
@@ -5414,6 +5422,7 @@ BRIEF_EN = {
         "add SKILL.md or delete the folder",
     ),
     "IMPORT_MISSING": ("broken", "@import to a missing file", "fix or remove the import"),
+    "REFERENCE_STALE": ("other", "old reference data", "update prism-ai-lint"),
     "DESIGN_DEAD_LINK": ("broken", "dead local link in a DESIGN.md", "fix or remove the link"),
     "DESIGN_EXTERNAL": (
         "other",
@@ -5435,7 +5444,7 @@ BRIEF_EN = {
     "JSON_INVALID": ("broken", "unreadable JSON file: ignored entirely", "fix the syntax"),
     "SETTINGS_DEAD_KEY": (
         "broken",
-        "setting with no effect here (e.g. forceLoginOrgUUID in a repo)",
+        "setting with no effect here (e.g. claudeMd in a repo)",
         "remove it",
     ),
     "MISPLACED": ("broken", "file in the wrong place, never read", "--fix moves it when safe"),
@@ -6559,6 +6568,7 @@ def run_lint(repos: list[Path], policy: dict, args: argparse.Namespace, history:
     rep = Report()
     user_text = lint_user(policy, rep, repos) if (args.user or args.user_only) else None
     _PLUGIN_REGISTRY.report_trust(rep)
+    ReferenceFreshness.check(policy, rep)
     if args.user or args.user_only:
         run_plugin_checks("user", config_dir(), policy, rep)
         _HOOK_CONTEXT.check_user(config_dir() / "settings.json", rep)
@@ -7383,6 +7393,7 @@ def run_plugin_checks(scope: str, root: Path, policy: dict, rep: Report) -> None
 def dump_reference() -> dict:
     return {
         "docs_snapshot": DOCS_SNAPSHOT,
+        "groups": {name: {"source": row[0], "observed": row[1]} for name, row in REFERENCE_SOURCES.items()},
         "settings_keys": sorted(KNOWN_SETTINGS_KEYS),
         "hook_events": sorted(KNOWN_HOOK_EVENTS),
         "tools": sorted(KNOWN_TOOLS),
@@ -7988,6 +7999,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         print(f"wrote {target} (read-only). Start the audit with:\n  claude --settings {target}")
         return 0
     log(1, f"prism-ai-lint {VERSION}")
+    log(1, f"reference data: oldest group compared with the docs on {ReferenceFreshness.oldest()}")
     detect_rtk(not args.no_cli and not args.no_rtk)
     detect_llmtrim(not args.no_cli)
     RTK["checked_cli"] = not args.no_cli and not args.no_rtk
@@ -8129,6 +8141,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                 {
                     "cli_version": ".".join(map(str, state.cli_version)) if state.cli_version else None,
                     "feedback_schema_version": 1,
+                    "reference_observed": ReferenceFreshness.oldest(),
                     "repositories": [str(r) for r in repos],
                     "project_profiles": getattr(rep, "project_profiles", []),
                     "desktop_compatibility": rep.desktop_compatibility,

@@ -30,6 +30,7 @@ section banners:
 |---|---|
 | `# Policy` | `DEFAULT_POLICY` (nested dict), `load_policy` (TOML overlay via `deep_merge`), `to_toml`. Every knob defaults here. |
 | `prism_ai_lint/_reference.py` (docs snapshot) | Known settings keys, hook events, tools, skill/agent fields, dead keys; also the attribution patterns and the scaffold templates (`COMMIT_MSG_HOOK`, `PRE_COMPACT_HOOK`, `SECRETS_GITIGNORE`, `AGENTS_SKELETON`). Pure data shared by every module. The source of truth the checks compare against; carries the doc date. |
+| `prism_ai_lint/reference_freshness.py` | Age of the reference groups (`REFERENCE_SOURCES`), the `REFERENCE_STALE` finding and the maintainer table of `scripts/reference_ages.py` |
 | `# Hints and references` | `HINTS[code] = (why/how, doc_url)`. |
 | checks | `check_*` functions (settings, permissions, plugins, workflows, secrets). Each appends `Finding`s to a `Report`. |
 | `# Token budget` | `token_budget`, `check_token_levers`, `check_effort_levels`, `render_token_budget` — the always-loaded weight estimate and its levers. |

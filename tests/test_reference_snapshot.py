@@ -9,7 +9,7 @@ from prism_ai_lint.report import Report
 
 
 def test_snapshot_date_is_a_single_constant():
-    assert ref.DOCS_SNAPSHOT == "2026-10"
+    assert ref.DOCS_SNAPSHOT == "2026-12"
 
 
 def test_dialog_expiry_is_a_known_key():

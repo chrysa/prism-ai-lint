@@ -75,6 +75,9 @@ extra_skill_fields = []
 extra_agent_fields = []
 docs_checked = ""
 
+[freshness]
+max_age_days = 120
+
 [memory]
 max_lines = 200
 max_bytes = 25000
