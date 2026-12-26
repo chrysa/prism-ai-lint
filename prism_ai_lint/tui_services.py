@@ -21,7 +21,7 @@ class TuiServices:
     frontmatter_of: Callable
     _writable: Callable
     load_json_file: Callable
-    _ask: Callable
+    _ask: Callable[..., str]
     advice: Callable
     _fr_plural: Callable
     _trash: Callable

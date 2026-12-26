@@ -51,16 +51,12 @@ import json
 import os
 import re
 import shlex
-
-try:
-    import yaml  # optional: only needed for --print-catalog / --catalog
-except ModuleNotFoundError:
-    yaml = None
 import shutil
 import stat
 import subprocess
 import sys
 import time
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -194,6 +190,12 @@ from prism_ai_lint.tui_app import TuiApp
 from prism_ai_lint.tui_services import TuiServices
 from prism_ai_lint.usage_analyzer import UsageAnalyzer
 from prism_ai_lint.usage_report import UsageReport
+
+yaml: Any
+try:
+    yaml = import_module("yaml")  # optional: only needed for --print-catalog / --catalog
+except ModuleNotFoundError:
+    yaml = None
 
 
 def _detect_version() -> str:
@@ -2851,7 +2853,7 @@ def rtk_rewrites(cmd: str) -> bool:
             res = _run(["rtk", "rewrite", cmd], timeout=5)
             cache[cmd] = bool(res and (res.stdout or "").strip().startswith("rtk"))
             log(3, f"rtk rewrite {cmd!r}: {cache[cmd]}")
-        return cache[cmd]
+        return bool(cache[cmd])
     if RTK["help_commands"]:
         return first in RTK["help_commands"] and first not in RTK_NATIVE
     return first in RTK_SUPPORTED
@@ -3014,9 +3016,8 @@ def check_llmtrim(rep: Report, repos: list[Path], user_scope: bool) -> None:
     roots = ([config_dir()] if user_scope else []) + [r / ".claude" for r in repos]
     routes: list[Path] = []
     for root in roots:
-        for ag in sorted(root.glob("agents/**/*.md")):
-            if LLMTRIM_ROUTE_MARKER.search(read_text(ag) or ""):
-                routes.append(ag)  # noqa: PERF401
+        agents = sorted(root.glob("agents/**/*.md"))
+        routes.extend(ag for ag in agents if LLMTRIM_ROUTE_MARKER.search(read_text(ag) or ""))
     if routes:
         rep.add(
             "warn",
@@ -3132,7 +3133,7 @@ GENERATE_POLICY = {
     ],
 }
 DEFAULT_POLICY["generate"] = GENERATE_POLICY
-MCP_CATALOG = {
+MCP_CATALOG: dict[str, dict[str, Any]] = {
     "github": {
         "type": "http",
         "url": "https://api.githubcopilot.com/mcp/",
@@ -3529,7 +3530,7 @@ allowed-tools: Bash(git diff *) Bash(git status *) Read Grep Glob
         )
 
 
-AGENT_TEMPLATES = {
+AGENT_TEMPLATES: dict[str, tuple[str, ...]] = {
     "code-reviewer": (
         "Read, Grep, Glob",
         "Reviews code changes for correctness, readability and adherence to AGENTS.md "
@@ -4318,7 +4319,7 @@ def check_token_levers(repo: Path, policy: dict, rep: Report, stack: dict | None
         )
 
 
-def render_token_budget(budget: dict, color: bool, before: dict | None = None) -> str:
+def render_token_budget(budget: dict | None, color: bool, before: dict | None = None) -> str:
     if not budget:
         return ""
     b, r0, g = ("\033[1m", "\033[0m", "\033[32m") if color else ("", "", "")
@@ -4419,7 +4420,7 @@ def _body_hash(text: str) -> str:
 
 
 def collect_items(roots: list[Path]) -> list[dict]:
-    items = []
+    items: list[dict[str, Any]] = []
     for root in roots:
         for sk in sorted(root.glob("skills/*/SKILL.md")):
             if "synced" in sk.parts:
@@ -5655,7 +5656,7 @@ def proposal_fr(p: dict) -> str:  # noqa: PLR0911
         return f"sortir la section « {p['section']} » de {path} dans un skill"
     if k == "design-skeleton":
         return f"créer un plan de {path}, à compléter"
-    return p["title"]
+    return str(p["title"])
 
 
 def proposal_desc(p: dict) -> str:  # noqa: PLR0911
@@ -5676,7 +5677,7 @@ def proposal_desc(p: dict) -> str:  # noqa: PLR0911
         return f"scope the rule {path} to {p['glob']} files"
     if k == "procedure-to-skill":
         return f"move the '{p['section']}' section out of {path} into a skill"
-    return p["title"]
+    return str(p["title"])
 
 
 def _confidence_label(confidence: str) -> str:
@@ -7504,7 +7505,7 @@ def dump_catalog() -> str:
         "# checks.<CODE>.severity: error|warn|info|off  ·  enabled: false to silence.\n"
         "# checks.<CODE>.action_fr/action_en: the '-> fix' line shown in --details.\n\n"
     )
-    return header + yaml.safe_dump(catalog_data(), sort_keys=True, allow_unicode=True, width=100)
+    return header + str(yaml.safe_dump(catalog_data(), sort_keys=True, allow_unicode=True, width=100))
 
 
 def load_catalog(path: Path) -> None:  # noqa: C901

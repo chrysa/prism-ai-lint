@@ -43,7 +43,7 @@ class RunState:
 state = RunState()
 
 _COLOR_ERR = sys.stderr.isatty()
-_READ_CACHE: dict = {}  # (path, mtime_ns, size) -> text; keyed on stat so a write misses
+_READ_CACHE: dict[tuple, str] = {}  # (path, mtime_ns, size) -> text; keyed on stat so a write misses
 
 
 def _loc(fr: str, en: str) -> str:
