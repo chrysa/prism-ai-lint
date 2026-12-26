@@ -50,7 +50,7 @@ Expected terminal line: `traces in repo: 0`.
 | Gate | Floor | Where | How to raise it |
 | ---- | ----- | ----- | --------------- |
 | Coverage, whole package | 85% | `ci.yml`, `make cov` | add tests, then raise `--fail-under` in both places |
-| Coverage, guard and scope modules | 90% | `ci.yml` | same; `apply`, the permission checks and the secret scan still live in `_engine.py` and count in the package floor until they are extracted |
+| Coverage, mutation paths (guard, critical content, permission rules, secret scans, write scope, apply) | 90% | `ci.yml` | same; add a module to the list when it can write or loosen, never remove one |
 | mypy codes | `no-any-return`, `attr-defined`, `index`, `arg-type`, `assignment` enforced | `pyproject.toml` | remove a code from `disable_error_code`; never add one |
 | `noqa` comments in the package | `BUDGET` | `tests/test_noqa_budget.py` | split the function, then lower `BUDGET`; the test fails in both directions |
 
@@ -82,6 +82,6 @@ every scanned scope. "Red on base" means the test failed on `dcda47a` and the sa
 | SEC-05 | hostile plugin | `test_plugin_trust.py`, `test_plugins.py` | covered for load/raise/consent and "guard never imports plugins"; a trusted plugin that loops or mutates the report is not bounded (plugins are trusted code once opted in, D-046) |
 | SEC-06 | guard as a real process, malformed input | `test_sec_06_guard_process.py`, `test_guard.py` | covered; bug fixed (a non-object JSON payload was allowed; red on base) |
 | SEC-07 | secrets never in outputs; backups not world-readable | `test_sec_07_secret_exposure.py`, `test_secret_scan.py` | covered; bug fixed (backup dirs were 0755; red on base) |
-| SEC-08 | pathological inputs | `test_sec_08_pathological_inputs.py`, `test_untrusted_input_hardening.py`, `test_scan_resilience.py` | covered; bugs fixed (deep JSON nesting, an integer over the int-string limit and an invalid settings file next to the APE hook crashed the scan; red on base) |
+| SEC-08 | pathological inputs | `test_sec_08_pathological_inputs.py`, `test_untrusted_input_hardening.py`, `test_scan_resilience.py`, `test_sec_08_malformed_shapes.py` | covered; bugs fixed (a settings key of the wrong JSON type, a malformed URL in a rule, deep JSON nesting, an integer over the int-string limit and an invalid settings file next to the APE hook crashed the scan; red on base) |
 | SEC-09 | conversion / `--align` never widens | `test_sec_09_align_never_loosens.py`, `test_codex_align.py`, `test_guard_codex.py`, `test_agent_conversion.py` | covered: guard `settings_violations` oracle plus per-command Codex decision ordering |
 | SEC-10 | path forms classified alike | `test_sec_10_path_forms.py` | POSIX forms covered; drive letter / backslash / UNC forms skipped off Windows (no Windows runner in CI) |

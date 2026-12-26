@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent / "prism_ai_lint"
-BUDGET = 122
+BUDGET = 114
 
 
 def test_suppressions_match_the_budget():
