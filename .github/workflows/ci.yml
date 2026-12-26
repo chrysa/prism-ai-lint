@@ -70,12 +70,9 @@ jobs:
           COVERAGE_FILE="$PWD/.coverage" uv run --locked --no-sync python -m coverage xml --rcfile="$PWD/pyproject.toml" \
             -o .reports/coverage.xml
       - name: Coverage floor of the mutation paths
-        env:
-          MUTATION_PATHS: >-
-            guard_checker guard_command content_validation permission_rule rule_repairer
-            permission_optimizer api_key_scanner secret_scan write_scope fix_applier
         run: |
-          include=$(printf '*/%s.py,' $MUTATION_PATHS)
+          include=$(printf '*/%s.py,' guard_checker guard_command content_validation permission_rule rule_repairer \
+            permission_optimizer api_key_scanner secret_scan write_scope fix_applier)
           COVERAGE_FILE="$PWD/.coverage" uv run --locked --no-sync python -m coverage report --rcfile="$PWD/pyproject.toml" \
             --include="${include%,}" --fail-under=90
       - name: Sonar project version (latest release tag)
