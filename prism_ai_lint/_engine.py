@@ -51,16 +51,12 @@ import json
 import os
 import re
 import shlex
-
-try:
-    import yaml  # optional: only needed for --print-catalog / --catalog
-except ModuleNotFoundError:
-    yaml = None
 import shutil
 import stat
 import subprocess
 import sys
 import time
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -194,6 +190,12 @@ from prism_ai_lint.tui_app import TuiApp
 from prism_ai_lint.tui_services import TuiServices
 from prism_ai_lint.usage_analyzer import UsageAnalyzer
 from prism_ai_lint.usage_report import UsageReport
+
+yaml: Any
+try:
+    yaml = import_module("yaml")  # optional: only needed for --print-catalog / --catalog
+except ModuleNotFoundError:
+    yaml = None
 
 
 def _detect_version() -> str:
