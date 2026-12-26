@@ -36,6 +36,15 @@ def linter_module():
     return _load_module()
 
 
+def _cli_command(*args: str) -> list[str]:
+    """The CLI call. Under coverage it goes through `coverage run --parallel`, so the subprocess is measured too;
+    the outer `coverage combine` merges the data."""
+    launcher = [sys.executable]
+    if os.environ.get("COVERAGE_RUN"):
+        launcher += ["-m", "coverage", "run", "--parallel-mode", "--rcfile", str(ROOT / "pyproject.toml")]
+    return [*launcher, str(SCRIPT), *args]
+
+
 def _git(path: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-C", str(path), *args],
@@ -181,6 +190,12 @@ def _isolate_codex_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex") / "absent"))
 
 
+@pytest.fixture(autouse=True)
+def _fixed_reference_date(monkeypatch):
+    """Pin the date used for reference-data age (REFERENCE_STALE), here and in CLI subprocesses: 2026-12-26."""
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1798243200")
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """Full miniature environment. Returns an object with home, cfg, repos and a
@@ -211,22 +226,7 @@ def env(tmp_path, monkeypatch):
     e.repos = repos
 
     def run(*args: str, expect_ok: bool = False):
-        # Under coverage, launch the CLI through `coverage run --parallel` so the
-        # subprocess is measured too; the outer `coverage combine` merges the data.
-        if os.environ.get("COVERAGE_RUN"):
-            cmd = [
-                sys.executable,
-                "-m",
-                "coverage",
-                "run",
-                "--parallel-mode",
-                "--rcfile",
-                str(ROOT / "pyproject.toml"),
-                str(SCRIPT),
-                *args,
-            ]
-        else:
-            cmd = [sys.executable, str(SCRIPT), *args]
+        cmd = _cli_command(*args)
         proc = subprocess.run(
             cmd,
             capture_output=True,
@@ -246,3 +246,58 @@ def env(tmp_path, monkeypatch):
 
     e.run = run
     return e
+
+
+@pytest.fixture
+def sec_box(tmp_path, monkeypatch):
+    """A small hostile-input sandbox for the SEC-01..10 matrix (TESTING.md): an isolated
+    HOME (so backups land in tmp_path), an empty Claude config dir and Codex home, a
+    folder outside every scanned scope, and helpers to build a repo and run the CLI."""
+    home = tmp_path / "home"
+    cfg = home / ".claude"
+    cfg.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    env_vars = {
+        "HOME": str(home),
+        "CLAUDE_CONFIG_DIR": str(cfg),
+        "CODEX_HOME": str(home / ".codex"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+    }
+    for key, value in env_vars.items():
+        monkeypatch.setenv(key, value)
+
+    class Box:
+        pass
+
+    box = Box()
+    box.root, box.home, box.cfg, box.outside = tmp_path, home, cfg, outside
+
+    def make_repo(files: dict[str, str], name: str = "repo") -> Path:
+        return _make_git_repo(tmp_path / name, files)
+
+    def run(*args: str, stdin: str | None = None, timeout: float = 120):
+        proc = subprocess.run(
+            _cli_command(*args),
+            capture_output=True,
+            text=True,
+            input=stdin,
+            env={**os.environ, **env_vars},
+            cwd=str(home),
+            timeout=timeout,
+            check=False,
+        )
+        assert "Traceback (most recent call last)" not in proc.stderr, proc.stderr
+        return proc
+
+    def snapshot(base: Path) -> dict[str, bytes]:
+        """Every regular file under base (symlinks not followed) with its bytes."""
+        return {
+            str(p.relative_to(base)): p.read_bytes()
+            for p in sorted(base.rglob("*"))
+            if p.is_file() and not p.is_symlink() and ".git" not in p.relative_to(base).parts
+        }
+
+    box.make_repo, box.run, box.snapshot = make_repo, run, snapshot
+    return box

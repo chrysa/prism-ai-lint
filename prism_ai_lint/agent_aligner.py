@@ -130,7 +130,7 @@ class AgentAligner:
             return {}
         try:
             data = lenient_json(raw)[0]
-        except ValueError:
+        except (ValueError, RecursionError):
             return {}
         return data if isinstance(data, dict) else {}
 
@@ -192,7 +192,7 @@ class AgentAligner:
         ctext = read_text(claude) if claude else None
         atext = read_text(agents)
         body = self._body_lines(ctext or "")
-        if ctext is not None and atext is None and body:
+        if claude and ctext is not None and atext is None and body:
             rep.add(
                 "warn",
                 "ALIGN_INSTR_CODEX_BLIND",
@@ -201,8 +201,8 @@ class AgentAligner:
                 "--convert-from claude --convert-to codex --apply-conversion --approve-conversion, then reduce "
                 "CLAUDE.md to '@AGENTS.md'",
             )
-        elif ctext is not None and atext is not None and len(body) >= 3:  # noqa: PLR2004
-            imports = {ref for ref, _ in import_targets(claude, ctext)} if claude else set()
+        elif claude and ctext is not None and atext is not None and len(body) >= 3:  # noqa: PLR2004
+            imports = {ref for ref, _ in import_targets(claude, ctext)}
             if any(ref.endswith("AGENTS.md") for ref in imports):
                 rep.add(
                     "info",
@@ -430,9 +430,8 @@ class AgentAligner:
         out = []
         groups = groups_by_event.get("PreToolUse") if isinstance(groups_by_event, dict) else None
         for group in groups if isinstance(groups, list) else []:
-            for h in (group.get("hooks") or []) if isinstance(group, dict) else []:
-                if isinstance(h, dict) and self._guard_cmd.mentions_guard(h):
-                    out.append(h)  # noqa: PERF401
+            hooks = (group.get("hooks") or []) if isinstance(group, dict) else []
+            out.extend(h for h in hooks if isinstance(h, dict) and self._guard_cmd.mentions_guard(h))
         return out
 
     def _codex_guard(self, layer: Path) -> list[dict]:

@@ -183,8 +183,9 @@ class GuardChecker:
             if r in ao or any(self.covers(o, r) for o in ao):
                 continue
             parsed = self.split_rule(r)
-            if parsed and parsed[0] == "Bash" and (parsed[1] or "").startswith("rtk "):
-                plain = f"Bash({parsed[1][4:]})"
+            spec = (parsed[1] or "") if parsed else ""
+            if parsed and parsed[0] == "Bash" and spec.startswith("rtk "):
+                plain = f"Bash({spec[4:]})"
                 if plain in ao or any(self.covers(o, plain) for o in ao):
                     continue  # rtk routing of an existing rule: same scope
             v.append(f"new allow rule {r!r}")
@@ -389,11 +390,11 @@ class GuardChecker:
         JSON is normalised to an empty dict so callers can treat both as mappings."""
         try:
             o = self.lenient_json(old)[0] if old.strip() else {}
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             o = {}
         try:
             n = json.loads(new)
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             return f"guard: {label} must stay strict JSON ({e})"
         return (o if isinstance(o, dict) else {}), (n if isinstance(n, dict) else {})
 
@@ -620,7 +621,7 @@ class GuardChecker:
     def _command_reason(self, cmd: str, cwd: Path | None = None) -> str | None:  # noqa: PLR0911
         linter = r"\S*(prism-ai-lint\.py|prism_ai_lint[/\\]_engine\.py)"
         if re.fullmatch(rf"\s*(rtk\s+)?(\S*python[\d.]*\s+)?{linter}(\s+[\w\-./=~:]+)*\s*", cmd):
-            human_only = r"--session-settings\b|--policy\b|\s-i\b|--interactive\b|--full-yes\b|--plugin-dir\b"
+            human_only = r"--session-settings\b|--policy\b|\s-i\b|--interactive\b|--full-yes\b|--allow-deletions\b|--plugin-dir\b"
             if re.search(human_only, cmd) or (re.search(r"--generate\b", cmd) and re.search(r"--fix\b", cmd)):
                 return (
                     "guard: --generate --fix, --session-settings, --policy, -i/--full-yes and --plugin-dir "
@@ -951,7 +952,10 @@ class GuardChecker:
             signal.alarm(GUARD_DEADLINE)
         try:
             data = json.load(sys.stdin if stdin is None else stdin)
-            reason = (self.guard_check if check is None else check)(data if isinstance(data, dict) else {})
+            if isinstance(data, dict):
+                reason = (self.guard_check if check is None else check)(data)
+            else:  # a hook payload is always an object: anything else is malformed, so block (SEC-06)
+                reason = f"guard: malformed hook input (JSON {type(data).__name__}, expected an object); blocking"
         except (Exception, GuardDeadline) as e:  # noqa: BLE001
             reason = f"guard: internal error, blocking by default ({e.__class__.__name__}: {e})"
         finally:

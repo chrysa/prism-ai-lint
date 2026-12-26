@@ -19,6 +19,8 @@ prism-ai-lint --print-policy > .prism-ai-lint.toml
 | `[generate]` | what `--generate` creates: skills, agents, MCP servers, extra allow/ask/deny |
 | `[critical]` | `extra_files`: repository files that need human validation in guarded sessions |
 | `[profile]` | `standards_markers`: paths that mark a standards repository |
+| `[design]` | `path` of the design contract (default `DESIGN.md`) and `sections` to expect in it (default none), for projects with a user interface |
+| `[freshness]` | `max_age_days` (default 120): report embedded reference data older than this; `0` turns the check off |
 | `[codex]` | Codex linting on or off, maximum `model_reasoning_effort`, extra `config.toml` keys; see [Claude Code and Codex](codex.md) |
 
 ## CLI defaults: `[flags]`

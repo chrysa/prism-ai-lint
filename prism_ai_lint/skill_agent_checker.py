@@ -36,6 +36,14 @@ class SkillAgentChecker:
     def __init__(self, instructions: InstructionChecker) -> None:
         self._instructions = instructions
 
+    @staticmethod
+    def _references_support_file(skill_dir: Path, text: str) -> bool:
+        """True when SKILL.md names at least one other file of its skill directory (progressive disclosure)."""
+        for f in skill_dir.rglob("*"):
+            if f.is_file() and f.name != "SKILL.md" and f.relative_to(skill_dir).as_posix() in text:
+                return True
+        return False
+
     def check_skill(self, d: Path, policy: dict, rep: Report) -> str | None:  # noqa: C901, PLR0912, PLR0915
         rep.stats["skills"] = rep.stats.get("skills", 0) + 1
         pol = policy["skills"]
@@ -181,6 +189,13 @@ class SkillAgentChecker:
         if body_lines > pol["max_lines"]:
             ro = "" if _writable(sk) else " (read-only: synced/symlinked store — edit it upstream)"
             rep.add("warn", "SKILL_LONG", sk, f"{body_lines} lines{ro}")
+        elif body_lines > pol["disclosure_lines"] and not self._references_support_file(d, new):
+            rep.add(
+                "info",
+                "SKILL_NO_SUPPORT_FILES",
+                sk,
+                f"{body_lines} lines and no supporting file referenced: everything loads on each invocation",
+            )
         if meta.get("context") != "fork":
             stray = [k for k in ("agent", "background") if k in meta]
             if stray:

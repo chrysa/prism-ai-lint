@@ -35,13 +35,15 @@ class RunState:
     show_all: bool = False
     min_level: str = "info"  # hide findings below this level in the report (--min-level)
     align: bool = False  # --align: Claude Code <-> Codex parity checks and tightening mirrors
+    generate: bool = False  # --generate: also propose a design contract outline (applied only after a review)
     critical_extra: tuple[str, ...] = ()  # [critical] extra_files: repo-relative paths that need validation
+    write_roots: tuple[Path, ...] | None = None  # set by main(): the only folders -i may write into (D-051)
 
 
 state = RunState()
 
 _COLOR_ERR = sys.stderr.isatty()
-_READ_CACHE: dict = {}  # (path, mtime_ns, size) -> text; keyed on stat so a write misses
+_READ_CACHE: dict[tuple, str] = {}  # (path, mtime_ns, size) -> text; keyed on stat so a write misses
 
 
 def _loc(fr: str, en: str) -> str:
@@ -102,10 +104,23 @@ def config_dir() -> Path:
     return Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
 
 
+def strict_json(text: str) -> Any:
+    """json.loads that reports hostile nesting as a JSONDecodeError (SEC-08): Python raises
+    RecursionError past a few thousand levels, which no caller would expect from a parser."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        raise
+    except RecursionError:
+        raise json.JSONDecodeError("JSON nested too deeply to parse", text[:80], 0) from None
+    except ValueError as error:  # e.g. an integer over the int-string conversion limit
+        raise json.JSONDecodeError(f"JSON value rejected: {error}", text[:80], 0) from None
+
+
 def lenient_json(raw: str) -> tuple[Any, bool]:  # noqa: C901
     """Parse JSON; on failure retry without BOM, comments and trailing commas."""
     try:
-        return json.loads(raw), False
+        return strict_json(raw), False
     except json.JSONDecodeError as first_error:
         text = raw.lstrip("\ufeff")
         out, i, n, in_str = [], 0, len(text), False
@@ -133,7 +148,7 @@ def lenient_json(raw: str) -> tuple[Any, bool]:  # noqa: C901
                 out.append(c)
             i += 1
         try:
-            return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out))), True
+            return strict_json(re.sub(r",(\s*[}\]])", r"\1", "".join(out))), True
         except json.JSONDecodeError:
             raise first_error from None
 

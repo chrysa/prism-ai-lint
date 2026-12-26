@@ -51,16 +51,12 @@ import json
 import os
 import re
 import shlex
-
-try:
-    import yaml  # optional: only needed for --print-catalog / --catalog
-except ModuleNotFoundError:
-    yaml = None
 import shutil
 import stat
 import subprocess
 import sys
 import time
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -104,6 +100,7 @@ from prism_ai_lint._reference import (
     KNOWN_SETTINGS_KEYS,
     KNOWN_TOOLS,
     LEGACY_TOOLS,
+    MISNAMED_SETTINGS_KEYS,
     MODEL_SNAPSHOT,
     NO_MATCHER_EVENTS,
     PATH_TOOL_REMAP,
@@ -112,6 +109,7 @@ from prism_ai_lint._reference import (
     PRIMARY_PARAMS,
     PROJECT_DEAD_KEYS,
     READONLY_BUILTINS,
+    REFERENCE_SOURCES,
     REMOVED_SETTINGS_KEYS,
     RULE_ONLY_TOOLS,
     SECRET_REDACT_RE,
@@ -151,6 +149,9 @@ from prism_ai_lint.codex_messages import CODEX_BRIEF_EN, CODEX_BRIEF_FR, CODEX_H
 from prism_ai_lint.compression_checker import CompressionChecker
 from prism_ai_lint.config_flags import ConfigFlags
 from prism_ai_lint.content_validation import CriticalContentValidator as CriticalContentValidator
+from prism_ai_lint.contradiction_checker import ContradictionChecker
+from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
+from prism_ai_lint.design_messages import DESIGN_BRIEF_EN, DESIGN_BRIEF_FR, DESIGN_HINTS
 from prism_ai_lint.desktop_checker import DesktopChecker
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
@@ -174,18 +175,27 @@ from prism_ai_lint.plugin_registry import PluginRegistry
 from prism_ai_lint.plugin_trust import PluginTrust
 from prism_ai_lint.portfolio_checker import PortfolioChecker
 from prism_ai_lint.project_profile import ProjectProfiler
-from prism_ai_lint.report import Report, configure_report_context
+from prism_ai_lint.reference_freshness import ReferenceFreshness
+from prism_ai_lint.report import Report, configure_report_context, printable
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
 from prism_ai_lint.skill_agent_checker import SkillAgentChecker
+from prism_ai_lint.skill_duplicate_checker import SkillDuplicateChecker
 from prism_ai_lint.subagent_model_checker import SubagentModelChecker
 from prism_ai_lint.surfaces_checker import SurfacesChecker
 from prism_ai_lint.terminal_view import Tty
+from prism_ai_lint.tool_registry import ToolRegistry
 from prism_ai_lint.tui_app import TuiApp
 from prism_ai_lint.tui_services import TuiServices
 from prism_ai_lint.usage_analyzer import UsageAnalyzer
 from prism_ai_lint.usage_report import UsageReport
+
+yaml: Any
+try:
+    yaml = import_module("yaml")  # optional: only needed for --print-catalog / --catalog
+except ModuleNotFoundError:
+    yaml = None
 
 
 def _detect_version() -> str:
@@ -397,6 +407,7 @@ DEFAULT_POLICY: dict[str, Any] = {
         "max_listing_chars": 1536,  # description + when_to_use truncation in the listing
         "portable_description_chars": 1024,
         "max_lines": 500,
+        "disclosure_lines": 200,  # past this, a SKILL.md with no supporting file loads everything at once
         "name_pattern": r"^[a-z0-9][a-z0-9-]{0,63}$",
         "gate_side_effects": True,  # add disable-model-invocation to deploy/release/... skills
         "side_effect_words": [
@@ -431,6 +442,9 @@ DEFAULT_POLICY: dict[str, Any] = {
         "extra_agent_fields": [],
         "docs_checked": "",
     },
+    # Design contract of a project with a user interface: where it lives, and the sections to expect in it (opt-in).
+    "design": {"path": "DESIGN.md", "sections": []},
+    "freshness": {"max_age_days": 120},  # older reference data is reported (REFERENCE_STALE); 0 turns it off
     "memory": {"max_lines": 200, "max_bytes": 25_000},
     # Repository-specific files that need human validation in guarded sessions, on top of the
     # generic defaults (instruction files, policy files, .claude/rules). Repo-relative paths.
@@ -739,6 +753,10 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
         "Imports recurse at most four hops; deeper files are not loaded.",
         DOCS + "memory#import-additional-files",
     ),
+    "IMPORT_CYCLE": (
+        "Files that import each other load nothing new on the way back: the loop only hides which file owns the text.",
+        DOCS + "memory#import-additional-files",
+    ),
     "IMPORT_EXTERNAL": (
         "Imports outside the working directory need a one-time approval dialog.",
         DOCS + "memory#import-additional-files",
@@ -756,6 +774,22 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
         DOCS + "memory#write-effective-instructions",
     ),
     "INSTR_DUPLICATED": ("Same lines in user and project instructions are paid twice.", ""),
+    "INSTR_CONTRADICTION": (
+        "Two always-loaded directives that say the opposite leave the agent to pick one; it may not pick yours.",
+        "",
+    ),
+    "SKILL_REPEATS_INSTRUCTIONS": (
+        "A skill that repeats the always-loaded instructions pays those lines again when it loads, and the copies drift.",
+        "",
+    ),
+    "DESCRIPTION_DUPLICATE": (
+        "Two skills or subagents with one description are both listed every turn and the model cannot choose between them.",
+        "",
+    ),
+    "INSTR_CROSS_TOOL_COPY": (
+        "CLAUDE.md and AGENTS.md holding the same lines without an import drift apart, so each agent gets other rules.",
+        "",
+    ),
     "INSTR_IMPORT_OVERLAP": (
         "An imported file loads at launch with the file that imports it: lines present in both are paid twice "
         "every session. Keep them in the imported file (or fix the generator that writes both).",
@@ -858,6 +892,10 @@ HINTS: dict[str, tuple[str, str]] = {  # code -> (why/how, reference)
     "SKILL_DESCRIPTION": (
         "The description decides when the skill triggers; key use case first.",
         DOCS + "skills#frontmatter-reference",
+    ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "A skill loads SKILL.md whole when invoked; supporting files load only when the task needs them.",
+        DOCS + "skills",
     ),
     "SKILL_LONG": (
         "Keep SKILL.md under 500 lines; move reference material to supporting files.",
@@ -974,6 +1012,24 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _typed_policy(default: dict, override: dict, prefix: str) -> dict:
+    """The override without the values whose type differs from the default's: the file belongs to the scanned
+    project, and a table replaced by a string would stop the scan. Unknown keys are kept."""
+    out = {}
+    for key, value in override.items():
+        base = default.get(key)
+        if isinstance(base, dict) and isinstance(value, dict):
+            out[key] = _typed_policy(base, value, f"{prefix}{key}.")
+        elif base is None or type(value) is type(base) or (type(base) is float and type(value) is int):
+            out[key] = value
+        else:
+            print(
+                f"warning: policy key {printable(prefix + key)!r} ignored: expected {type(base).__name__}",
+                file=sys.stderr,
+            )
+    return out
+
+
 def load_policy(path: Path | None, repos: list[Path]) -> dict:
     # Prefer .prism-ai-lint.toml; accept the former .ai-lint.toml / .claude-lint.toml / .agent-lint.toml names too.
     candidates = (
@@ -991,7 +1047,7 @@ def load_policy(path: Path | None, repos: list[Path]) -> dict:
             if c.name != ".prism-ai-lint.toml" and not path:
                 print(f"warning: {c} is a former policy name; rename it to .prism-ai-lint.toml", file=sys.stderr)
             with c.open("rb") as fh:
-                policy = deep_merge(policy, tomllib.load(fh))
+                policy = deep_merge(policy, _typed_policy(DEFAULT_POLICY, tomllib.load(fh), ""))
             source = str(c)
             break
     ref = policy.get("reference", {})
@@ -1029,7 +1085,7 @@ def load_json_file(path: Path) -> dict:
     Centralises the read_text + json.loads + JSONDecodeError guard used throughout."""
     try:
         data = json.loads(read_text(path) or "{}")
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # RecursionError: hostile nesting (SEC-08)
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -1139,6 +1195,9 @@ def rtk_twin(rule: str, exempt: list[str]) -> str | None:
         return f"Bash({spec[4:]})"
     first = re.split(r"[\s:]", spec, maxsplit=1)[0]
     if not first or first in exempt or first.startswith("*"):
+        return None
+    # A path is not a command (e.g. "Bash(~/.ssh/**)", a Read rule written as Bash): rtk cannot prefix it.
+    if first.startswith(("~", ".", "/")) or "/" in first:
         return None
     return f"Bash(rtk {spec})"
 
@@ -1531,7 +1590,7 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
     rep.stats["settings files"] = rep.stats.get("settings files", 0) + 1
     try:
         data, repaired = lenient_json(raw)
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", path, f"invalid JSON, not auto-repairable: {e}")
         return None
     if repaired:
@@ -1544,7 +1603,10 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
     local = path.name == "settings.local.json"
 
     for k in data:
-        if k not in KNOWN_SETTINGS_KEYS and k != "mcpServers":
+        if k in MISNAMED_SETTINGS_KEYS:
+            hint = MISNAMED_SETTINGS_KEYS[k]
+            rep.add("warn", "SETTINGS_MISNAMED_KEY", path, f"{k!r} is not a settings key ({hint}); it is ignored")
+        elif k not in KNOWN_SETTINGS_KEYS and k != "mcpServers":
             close = difflib.get_close_matches(k, KNOWN_SETTINGS_KEYS, n=1, cutoff=0.8)
             hint = f"; did you mean {close[0]!r}?" if close else " (schema may be newer)"
             rep.add(
@@ -1685,12 +1747,16 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
 _INSTRUCTIONS = InstructionChecker()
 _HOOK_CONTEXT = HookContextChecker()
 _IMPORT_OVERLAP = ImportOverlapChecker()
+_CROSS_TOOL_COPY = CrossToolDuplicateChecker(_IMPORT_OVERLAP)
+_SKILL_COPY = SkillDuplicateChecker(_IMPORT_OVERLAP)
+_CONTRADICTION = ContradictionChecker(_IMPORT_OVERLAP)
 _SKILLS = SkillAgentChecker(_INSTRUCTIONS)
 
 
 _MCP = McpChecker(_SECRETS)
 _CODEX = CodexChecker(_SECRETS)
 HINTS.update(CODEX_HINTS)
+HINTS.update(DESIGN_HINTS)
 
 
 # --------------------------------------------------------------------------- #
@@ -1827,6 +1893,10 @@ HINTS.update(
             "An instruction file that names a missing command or file sends the agent on a search; fix or remove the line.",
             DOCS + "memory",
         ),
+        "REFERENCE_STALE": (
+            "The linter compares your config with a dated copy of the docs; past this age a new key may look unknown.",
+            DOCS + "settings-reference",
+        ),
         "DESIGN_LONG": (
             "A design contract is read whole when an agent starts UI work; past its budget, move journeys or evidence into linked files.",
             DOCS + "memory",
@@ -1850,6 +1920,10 @@ HINTS.update(
         "TOKEN_LISTING_BUDGET": (
             "Skill and subagent descriptions are sent every turn; manual-only skills can drop out of that listing.",
             DOCS + "skills",
+        ),
+        "SETTINGS_MISNAMED_KEY": (
+            "Not a key of the settings reference: the parser ignores it, so what it names is not configured.",
+            DOCS + "settings#available-settings",
         ),
         "SETTINGS_REMOVED_KEY": (
             "The docs list this key as removed: the parser accepts it, but it has no effect any more.",
@@ -2088,7 +2162,7 @@ def move_settings_mcp(settings: dict, base: Path, path: Path, rep: Report, scope
     raw = rep.current(target)
     try:
         data = json.loads(raw) if raw else {}
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         rep.add(
             "warn",
             "SETTINGS_MCP_SERVERS",
@@ -2137,7 +2211,7 @@ def check_plugin_dir(root: Path, rep: Report, policy: dict) -> None:  # noqa: C9
     rep.stats["plugins"] = rep.stats.get("plugins", 0) + 1
     try:
         data, repaired = lenient_json(raw)
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", mf, f"invalid JSON: {e}")
         return
     new = copy.deepcopy(data)
@@ -2215,7 +2289,7 @@ def check_plugin_dir(root: Path, rep: Report, policy: dict) -> None:  # noqa: C9
             # A mod's hooks.json has `modules` and no `hooks`: never add an empty `hooks` key to it.
             if ("hooks" in hdata and fixed_hooks != hdata["hooks"]) or hrep:
                 rep.edit(hooks_file, hraw, dump_json({**hdata, "hooks": fixed_hooks} if "hooks" in hdata else hdata))
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "JSON_INVALID", hooks_file, f"invalid JSON: {e}")
     if (root / ".mcp.json").exists():
         _MCP.check_mcp(root / ".mcp.json", rep, policy)
@@ -2253,7 +2327,7 @@ def check_marketplace(root: Path, rep: Report, policy: dict) -> None:  # noqa: C
         return
     try:
         data, repaired = lenient_json(raw)
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
         rep.add("error", "JSON_INVALID", mf, f"invalid JSON: {e}")
         return
     if repaired:
@@ -2486,7 +2560,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
             if repaired:
                 rep.add("error", "KEYBINDINGS", kb, "comments or trailing commas in strict JSON", True)
                 rep.edit(kb, raw, dump_json(data))
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "KEYBINDINGS", kb, f"invalid JSON: {e}")
     check_output_styles(config_dir(), rep)
     candidates = [
@@ -2502,7 +2576,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
         log(1, f"Desktop config: {dc}", 1)
         try:
             data, repaired = lenient_json(raw)
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "JSON_INVALID", dc, f"invalid JSON: {e}")
             continue
         if repaired:
@@ -2520,7 +2594,7 @@ def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
         try:
             json.loads(raw)
             log(1, f"managed settings: {managed} (valid JSON)", 1)
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             rep.add(
                 "error",
                 "MANAGED_SETTINGS",
@@ -2779,7 +2853,7 @@ def rtk_rewrites(cmd: str) -> bool:
             res = _run(["rtk", "rewrite", cmd], timeout=5)
             cache[cmd] = bool(res and (res.stdout or "").strip().startswith("rtk"))
             log(3, f"rtk rewrite {cmd!r}: {cache[cmd]}")
-        return cache[cmd]
+        return bool(cache[cmd])
     if RTK["help_commands"]:
         return first in RTK["help_commands"] and first not in RTK_NATIVE
     return first in RTK_SUPPORTED
@@ -2801,7 +2875,7 @@ def rtk_settings_hooks(policy: dict, repos: list[Path]) -> list[tuple[Path, str,
             continue
         try:
             data = lenient_json(raw)[0]
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         for g in ((data.get("hooks") or {}).get("PreToolUse") or []) if isinstance(data, dict) else []:
             for h in (g or {}).get("hooks", []) if isinstance(g, dict) else []:
@@ -2857,7 +2931,7 @@ def check_rtk(policy: dict, rep: Report, repos: list[Path], user_scope: bool) ->
             raw = rep.current(user_settings) or "{}"
             try:
                 data = lenient_json(raw)[0]
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 data = None
             if isinstance(data, dict):
                 pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
@@ -2908,7 +2982,7 @@ def check_rtk(policy: dict, rep: Report, repos: list[Path], user_scope: bool) ->
     user_env = {}
     try:
         user_env = lenient_json(rep.current(config_dir() / "settings.json") or "{}")[0].get("env") or {}
-    except (json.JSONDecodeError, AttributeError):
+    except (ValueError, RecursionError, AttributeError):
         pass
     if RTK["path"] and not os.environ.get("RTK_TELEMETRY_DISABLED") and not user_env.get("RTK_TELEMETRY_DISABLED"):
         res = _run(["rtk", "telemetry", "status"], timeout=5)
@@ -2942,9 +3016,8 @@ def check_llmtrim(rep: Report, repos: list[Path], user_scope: bool) -> None:
     roots = ([config_dir()] if user_scope else []) + [r / ".claude" for r in repos]
     routes: list[Path] = []
     for root in roots:
-        for ag in sorted(root.glob("agents/**/*.md")):
-            if LLMTRIM_ROUTE_MARKER.search(read_text(ag) or ""):
-                routes.append(ag)  # noqa: PERF401
+        agents = sorted(root.glob("agents/**/*.md"))
+        routes.extend(ag for ag in agents if LLMTRIM_ROUTE_MARKER.search(read_text(ag) or ""))
     if routes:
         rep.add(
             "warn",
@@ -3060,7 +3133,7 @@ GENERATE_POLICY = {
     ],
 }
 DEFAULT_POLICY["generate"] = GENERATE_POLICY
-MCP_CATALOG = {
+MCP_CATALOG: dict[str, dict[str, Any]] = {
     "github": {
         "type": "http",
         "url": "https://api.githubcopilot.com/mcp/",
@@ -3119,7 +3192,7 @@ def main() -> int:
         if not path or path.lower().endswith(SKIP) or args.get("offset") or args.get("limit"):
             return 0
         kb = os.path.getsize(path) // 1024
-    except (ValueError, OSError, AttributeError):
+    except (ValueError, OSError, AttributeError, RecursionError):
         return 0
     if kb > LIMIT_KB:
         sys.stderr.write(f"{path} is {kb} KB: read it with offset and limit, or grep for what you need.\n")
@@ -3136,7 +3209,7 @@ import json, os, shutil, subprocess, sys
 def main() -> int:
     try:
         data = json.load(sys.stdin)
-    except ValueError:
+    except (ValueError, RecursionError):
         return 0
     path = (data.get("tool_input") or {}).get("file_path") or ""
     if not path or not os.path.isfile(path):
@@ -3295,7 +3368,7 @@ def write_json_merged(path: Path, wanted: dict, rep: Report, what: str) -> None:
     raw = rep.current(path)
     try:
         data = lenient_json(raw)[0] if raw else {}
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         rep.add(
             "error",
             "GENERATE",
@@ -3457,7 +3530,7 @@ allowed-tools: Bash(git diff *) Bash(git status *) Read Grep Glob
         )
 
 
-AGENT_TEMPLATES = {
+AGENT_TEMPLATES: dict[str, tuple[str, ...]] = {
     "code-reviewer": (
         "Read, Grep, Glob",
         "Reviews code changes for correctness, readability and adherence to AGENTS.md "
@@ -3696,7 +3769,7 @@ mode = "sqlite"
     if raw:
         try:
             have = set((json.loads(raw).get("mcpServers") or {}))
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             pass
     for name in g["user_mcp"]:
         spec = MCP_CATALOG.get(name)
@@ -4203,7 +4276,7 @@ def check_token_levers(repo: Path, policy: dict, rep: Report, stack: dict | None
     user_s = read_text(config_dir() / "settings.json")
     try:
         model = str((json.loads(user_s) if user_s else {}).get("model", ""))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         model = ""
     if any(h in model.lower() for h in heavy) and not any(f.code == "TOKEN_MODEL" for f in rep.findings):
         rep.add(
@@ -4246,7 +4319,7 @@ def check_token_levers(repo: Path, policy: dict, rep: Report, stack: dict | None
         )
 
 
-def render_token_budget(budget: dict, color: bool, before: dict | None = None) -> str:
+def render_token_budget(budget: dict | None, color: bool, before: dict | None = None) -> str:
     if not budget:
         return ""
     b, r0, g = ("\033[1m", "\033[0m", "\033[32m") if color else ("", "", "")
@@ -4347,7 +4420,7 @@ def _body_hash(text: str) -> str:
 
 
 def collect_items(roots: list[Path]) -> list[dict]:
-    items = []
+    items: list[dict[str, Any]] = []
     for root in roots:
         for sk in sorted(root.glob("skills/*/SKILL.md")):
             if "synced" in sk.parts:
@@ -4842,6 +4915,9 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                     }
                 )
 
+    if state.generate:
+        props += [p for r in repos if (p := DESIGN_CONTRACTS.proposal(r, policy))]
+
     def _applicable(p: dict) -> bool:
         # Drop proposals whose targets can't be written (symlinked / synced stores),
         # so the interactive review never offers a move or edit that will fail.
@@ -4870,6 +4946,7 @@ def _register_plugin(plugin: str, desc: str, policy: dict, restore: list[str]) -
         raise ValueError(f"invalid plugin name {plugin!r}: kebab-case, at most 64 characters")
     mk, name = _local_marketplace(policy)
     mf = mk / ".claude-plugin" / "marketplace.json"
+    ensure_in_scope(mf, mk / "plugins" / plugin, config_dir() / "settings.json")
     data = load_json_file(mf)
     data.setdefault("name", name)
     data.setdefault("owner", {"name": "local"})
@@ -4886,7 +4963,7 @@ def _register_plugin(plugin: str, desc: str, policy: dict, restore: list[str]) -
     us = config_dir() / "settings.json"
     try:
         udata = json.loads(read_text(us) or "{}")
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return
     km = udata.setdefault("extraKnownMarketplaces", {})
     if name not in km:
@@ -4904,10 +4981,14 @@ def _procedure_skill_path(path: Path, title: str) -> Path:
 
 def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
     """Preview exact text changes for restructuring critical instruction content."""
-    if p["kind"] not in ("rule-paths", "procedure-to-skill"):
+    if p["kind"] not in ("rule-paths", "procedure-to-skill", "design-skeleton"):
         return {}
     path = Path(p["path"])
     text = read_text(path) or ""
+    if p["kind"] == "design-skeleton":
+        if DESIGN_CONTRACTS.occupied(Path(p["root"]), path):
+            raise FileExistsError(f"{path} already exists or is behind a link; it is never overwritten")
+        return {path: ("", p["text"])}
     if p["kind"] == "rule-paths":
         return {path: (text, set_frontmatter(text, {"paths": p["glob"]}))}
     sections = _sections(text)
@@ -4936,6 +5017,7 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
 
 def _apply_proposal_edits(edits: dict[Path, tuple[str, str]], restore: list[str]) -> None:
     existing = [path for path in edits if path.exists()]
+    ensure_in_scope(*edits)
     for path, (old, _new) in edits.items():
         if (read_text(path) or "") != old:
             raise OSError(f"{path} changed after the preview; review the proposal again")
@@ -4965,7 +5047,7 @@ def apply_proposal(
         return _apply_split_proposal(p, policy, restore)
     if kind == "command-to-skill":
         return _apply_command_proposal(p, restore)
-    if kind in ("rule-paths", "procedure-to-skill"):
+    if kind in ("rule-paths", "procedure-to-skill", "design-skeleton"):
         return _apply_text_proposal(p, policy, restore, expected_edits)
     return "unsupported"
 
@@ -5014,6 +5096,7 @@ def _move_skill_family(p: dict, mk: Path, restore: list[str]) -> tuple[str, str]
         dest = target / d.name
         if dest.exists():
             dest = target / f"{slugify(d.parent.name)}-{d.name}"
+        ensure_in_scope(d, dest)
         shutil.move(str(d), str(dest))
         restore.append(f"mv {shlex.quote(str(dest))} {shlex.quote(str(d))}")
     desc = f"{len(p['dirs'])} {p['prefix']} skills"
@@ -5054,6 +5137,7 @@ def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
         + "\n"
     )
     snapshot = saved / str(sk.resolve()).lstrip("/")
+    ensure_in_scope(sk)
     restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(sk))}")
     sk.write_text(new, encoding="utf-8")
     return f"SKILL.md now {new.count(chr(10)) + 1} lines, {len(moved)} section(s) in references/ (backup in ~/.cache)"
@@ -5081,6 +5165,8 @@ def _apply_text_proposal(
     _apply_proposal_edits(edits, restore)
     if kind == "rule-paths":
         return f"rule loads only for {p['glob']}"
+    if kind == "design-skeleton":
+        return f"outline written to {Path(p['path']).name}; fill it in, then point to it from an instruction file"
     return f"section moved to skill /{slugify(p['section'])[:40]}; review its description"
 
 
@@ -5092,7 +5178,7 @@ def render_proposals(props: list[dict], color: bool) -> str:
     lines = [f"{b}RESTRUCTURE{r0}  {len(props)} proposal(s), up to ~{total} tokens less per session (apply with -i)"]
     for p in props[:12]:
         gain = f"~{p['gain']} tok/session" if p["gain"] else "per-use"
-        lines.append(f"  - {p['title']}  [{gain}]")
+        lines.append(f"  - {printable(p['title'])}  [{gain}]")
     if len(props) > 12:  # noqa: PLR2004
         lines.append(f"  ... {len(props) - 12} more (all listed in --format json)")
     return "\n".join(lines)
@@ -5145,6 +5231,7 @@ BRIEF_FR = {
         "@import vers un fichier introuvable",
         "corriger ou retirer l'import",
     ),
+    "REFERENCE_STALE": ("other", "données de référence anciennes", "mettre à jour prism-ai-lint"),
     "DESIGN_DEAD_LINK": ("broken", "lien local mort dans un DESIGN.md", "corriger ou retirer le lien"),
     "DESIGN_EXTERNAL": ("other", "DESIGN.md lié hors du projet : non analysé", "copier le contrat dans le dépôt"),
     "DESIGN_UNREFERENCED": (
@@ -5166,7 +5253,7 @@ BRIEF_FR = {
     ),
     "SETTINGS_DEAD_KEY": (
         "broken",
-        "réglage sans effet à cet endroit (ex. forceLoginOrgUUID dans un dépôt)",
+        "réglage sans effet à cet endroit (ex. claudeMd dans un dépôt)",
         "le retirer",
     ),
     "MISPLACED": (
@@ -5226,6 +5313,11 @@ BRIEF_FR = {
         "tokens",
         "descriptions de skills trop longues (relues à chaque tour)",
         "-i propose une version courte",
+    ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "tokens",
+        "skills longs sans fichier annexe",
+        "déplacer le matériel de référence dans des fichiers annexes",
     ),
     "SKILL_LONG": (
         "tokens",
@@ -5362,6 +5454,7 @@ BRIEF_EN = {
         "add SKILL.md or delete the folder",
     ),
     "IMPORT_MISSING": ("broken", "@import to a missing file", "fix or remove the import"),
+    "REFERENCE_STALE": ("other", "old reference data", "update prism-ai-lint"),
     "DESIGN_DEAD_LINK": ("broken", "dead local link in a DESIGN.md", "fix or remove the link"),
     "DESIGN_EXTERNAL": (
         "other",
@@ -5383,7 +5476,7 @@ BRIEF_EN = {
     "JSON_INVALID": ("broken", "unreadable JSON file: ignored entirely", "fix the syntax"),
     "SETTINGS_DEAD_KEY": (
         "broken",
-        "setting with no effect here (e.g. forceLoginOrgUUID in a repo)",
+        "setting with no effect here (e.g. claudeMd in a repo)",
         "remove it",
     ),
     "MISPLACED": ("broken", "file in the wrong place, never read", "--fix moves it when safe"),
@@ -5435,6 +5528,11 @@ BRIEF_EN = {
         "tokens",
         "skill descriptions too long (re-read every turn)",
         "-i offers a short version",
+    ),
+    "SKILL_NO_SUPPORT_FILES": (
+        "tokens",
+        "long skills with no supporting file",
+        "move reference material into supporting files",
     ),
     "SKILL_LONG": ("tokens", "skills over 500 lines", "-i: split into SKILL.md + references/"),
     "INSTR_LONG": ("tokens", "instruction files over 200 lines", "-i: move procedures into skills"),
@@ -5517,6 +5615,8 @@ BRIEF_EN = {
 
 BRIEF_FR.update(CODEX_BRIEF_FR)
 BRIEF_EN.update(CODEX_BRIEF_EN)
+BRIEF_FR.update(DESIGN_BRIEF_FR)
+BRIEF_EN.update(DESIGN_BRIEF_EN)
 SECTION_TITLES_EN = {
     "security": "1. SECURITY AND PORTFOLIO RULES (handle first)",
     "broken": "2. BROKEN: configured but not working",
@@ -5554,7 +5654,9 @@ def proposal_fr(p: dict) -> str:  # noqa: PLR0911
         return f"limiter la règle {path} aux fichiers {p['glob']}"
     if k == "procedure-to-skill":
         return f"sortir la section « {p['section']} » de {path} dans un skill"
-    return p["title"]
+    if k == "design-skeleton":
+        return f"créer un plan de {path}, à compléter"
+    return str(p["title"])
 
 
 def proposal_desc(p: dict) -> str:  # noqa: PLR0911
@@ -5575,7 +5677,7 @@ def proposal_desc(p: dict) -> str:  # noqa: PLR0911
         return f"scope the rule {path} to {p['glob']} files"
     if k == "procedure-to-skill":
         return f"move the '{p['section']}' section out of {path} into a skill"
-    return p["title"]
+    return str(p["title"])
 
 
 def _confidence_label(confidence: str) -> str:
@@ -5706,7 +5808,7 @@ def render_brief(rep: Report, fixed: list[Finding], fix: bool, repos_count: int,
                         if p["gain"]
                         else _loc("chargé seulement à l'usage", "loaded only when used")
                     )
-                    rows.append(f"     - {proposal_desc(p)} ({gain_txt})")
+                    rows.append(f"     - {printable(proposal_desc(p))} ({gain_txt})")
         if rows:
             out += ["", f"{b}{section_titles()[section]}{r0}", *rows]
     rest = [f for f in rep.findings if f.code not in shown]
@@ -5891,6 +5993,7 @@ def _tui_app() -> TuiApp:
             set_frontmatter=set_frontmatter,
             move_to_metadata=move_to_metadata,
             backup=backup,
+            ensure_in_scope=ensure_in_scope,
             dump_json=dump_json,
             feedback_rows=lambda report: [finding_feedback(finding) for finding in report.findings],
             proposal_edits=proposal_edits,
@@ -5900,9 +6003,17 @@ def _tui_app() -> TuiApp:
     )
 
 
-def interactive(rep: Report, repos: list[Path], policy: dict, user_scope: bool, full_yes: bool = False) -> int:
+def interactive(
+    rep: Report,
+    repos: list[Path],
+    policy: dict,
+    user_scope: bool,
+    full_yes: bool = False,
+    allow_deletions: bool = False,
+) -> int:
     app = _tui_app()
     app.full_yes = full_yes
+    app.allow_deletions = allow_deletions
     app.debug_log = lambda message: log(3, f"interactive action failed: {message}")
     return app.run(rep, repos, policy, user_scope)
 
@@ -6108,7 +6219,7 @@ def detect_commands(repo: Path) -> str:
         try:
             scripts = json.loads(pkg).get("scripts", {}) or {}
             cmds += [f"- `npm run {k}`" for k in ("dev", "build", "test", "lint") if k in scripts]
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             pass
     if (repo / "pyproject.toml").is_file() and not cmds:
         cmds.append("<!-- Python project: document the test/lint commands. -->")
@@ -6350,7 +6461,7 @@ def _settings_objects(files: tuple[Path, ...]) -> list[dict]:
             continue
         try:
             data, _ = lenient_json(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(data, dict):
             parsed.append(data)
@@ -6388,7 +6499,7 @@ def lint_repo(repo: Path, policy: dict, rep: Report, history: bool, user_text: s
     if user_s:
         try:
             user_mode = (json.loads(user_s).get("permissions") or {}).get("defaultMode")
-        except (json.JSONDecodeError, AttributeError):
+        except (ValueError, RecursionError, AttributeError):
             pass
     if user_mode and project_perms:
         rep.add(
@@ -6430,7 +6541,8 @@ def lint_repo(repo: Path, policy: dict, rep: Report, history: bool, user_text: s
     _INSTRUCTIONS.check_agents_md(repo, policy, rep)
     _INSTRUCTIONS.check_rendered(repo, policy, rep)
     _HOOK_CONTEXT.check_repo(repo, config_dir() / "settings.json", rep)
-    _IMPORT_OVERLAP.check_repo(repo, policy, rep)
+    for text_check in (_CROSS_TOOL_COPY, _SKILL_COPY, _CONTRADICTION):  # the first also runs INSTR_IMPORT_OVERLAP
+        text_check.check_repo(repo, policy, rep)
     if user_text and texts:
         min_len = policy["instructions"]["min_duplicate_line_len"]
         norm = lambda t: {l.strip().lower() for l in strip_code(t).splitlines() if len(l.strip()) >= min_len}
@@ -6492,6 +6604,7 @@ def run_lint(repos: list[Path], policy: dict, args: argparse.Namespace, history:
     rep = Report()
     user_text = lint_user(policy, rep, repos) if (args.user or args.user_only) else None
     _PLUGIN_REGISTRY.report_trust(rep)
+    ReferenceFreshness.check(policy, rep)
     if args.user or args.user_only:
         run_plugin_checks("user", config_dir(), policy, rep)
         _HOOK_CONTEXT.check_user(config_dir() / "settings.json", rep)
@@ -6579,8 +6692,13 @@ def write_run_log(
         log(2, f"run log skipped: {e}")
 
 
+BACKUP_DIR_MODE = 0o700  # backups may hold secrets copied from the scanned config: owner only (SEC-07)
+
+
 def backup(paths: list[Path]) -> Path:
     root = Path(os.path.expanduser(f"~/.cache/prism-ai-lint/{dt.datetime.now():%Y%m%dT%H%M%S%f}"))
+    root.mkdir(parents=True, exist_ok=True)
+    root.chmod(BACKUP_DIR_MODE)  # mkdir's mode is masked by the umask; chmod is not
     for p in paths:
         if p.exists():
             dest = root / str(p.resolve()).lstrip("/")
@@ -6589,12 +6707,55 @@ def backup(paths: list[Path]) -> Path:
     return root
 
 
-def apply(rep: Report) -> tuple[Path | None, list[str], list[tuple[str, str]]]:  # noqa: C901
-    applied: list[str] = []
-    failures: list[tuple[str, str]] = []
-    targets = list(rep.edits) + list(rep.new_files) + [s for s, _ in rep.moves]
-    where = backup(targets) if targets else None
+def write_roots(repos: list[Path]) -> list[Path]:
+    """Folders a --fix run may write into: the scanned repositories, the Claude Code
+    config dir and the Codex home (FIXER_POLICY: writes stay in the scanned scope)."""
+    return [*repos, config_dir(), CodexLayer.home()]
+
+
+def _outside_roots(path: Path, roots: list[Path]) -> str | None:
+    """A refusal reason when path, symlinks followed, lands outside every root (SEC-01)."""
+    if any(_is_within(path, r) for r in roots):
+        return None
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError):
+        return "cannot resolve the path (symlink loop?); not written"
+    return f"resolves to {real}, outside the scanned folders; not written"
+
+
+def ensure_in_scope(*paths: Path) -> None:
+    """Raise OSError when an interactive write (-i, TUI) would land outside the run's write roots (D-051).
+    Unset roots (a direct library call) are not checked, as before."""
+    if state.write_roots is None:
+        return
+    for path in paths:
+        if why := _outside_roots(path, list(state.write_roots)):
+            raise OSError(f"{path}: {why}")
+
+
+def _refused(
+    what: str, paths: tuple[Path, ...], roots: list[Path], failures: list[tuple[str, str]], old: str | None = None
+) -> bool:
+    """Record why paths[0] must not be touched and return True, else False: one of paths leaves
+    the roots (SEC-01), or, for an edit (old given), the file changed since the scan (SEC-02)."""
+    why = next((r for p in paths if (r := _outside_roots(p, roots))), None)
+    if why is None and old is not None:
+        current = read_text(paths[0])
+        if current is None and paths[0].exists():
+            why = "the file can not be read back (too large or not a regular file); left untouched"
+        elif (current or "") != old:
+            why = "the file changed since the scan; left untouched"
+    if why is None:
+        return False
+    failures.append((str(paths[0]), f"{what} refused: {why}"))
+    return True
+
+
+def _apply_moves(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for src, dst in rep.moves:
+        if _refused("move", (src, dst), roots, failures):
+            continue
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if dst.exists():
@@ -6603,15 +6764,23 @@ def apply(rep: Report) -> tuple[Path | None, list[str], list[tuple[str, str]]]: 
             applied.append(f"moved {src} -> {dst}")
         except OSError as e:
             failures.append((str(src), f"move failed: {e}"))
-    if where:
-        log(1, f"backup: {where}")
+
+
+def _apply_chmods(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for p in rep.chmods:
+        if _refused("chmod", (p,), roots, failures):
+            continue
         try:
             p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             applied.append(f"chmod+x {p}")
         except OSError as e:
             failures.append((str(p), f"chmod failed: {e}"))
+
+
+def _apply_edits(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for p, (old, new) in rep.edits.items():
+        if _refused("write", (p,), roots, failures, old):
+            continue
         try:
             p.write_text(new, encoding="utf-8")
             if read_text(p) != new:
@@ -6621,19 +6790,49 @@ def apply(rep: Report) -> tuple[Path | None, list[str], list[tuple[str, str]]]: 
             log(1, f"wrote {p}", 1)
         except OSError as e:
             failures.append((str(p), f"write failed: {e}"))
+
+
+def _create_exclusive(path: Path, content: str) -> None:
+    """Create path, failing if anything (a file or a symlink, even dangling) appeared there since the
+    scope check: O_EXCL with O_NOFOLLOW closes that check-then-create window (F-018)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
+
+
+def _apply_new_files(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
     for p, (content, mode) in rep.new_files.items():
         if p.exists():  # appeared since the lint (e.g. a move): the next pass merges instead
             log(1, f"deferred {p} (now exists)", 1)
             continue
+        if _refused("create", (p,), roots, failures):
+            continue
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
+            _create_exclusive(p, content)
             p.chmod(mode | stat.S_IRUSR)
             applied.append(f"created {p}")
             CHANGE_LOG.append((str(p), "", content))
             log(1, f"created {p}", 1)
         except OSError as e:
             failures.append((str(p), f"create failed: {e}"))
+
+
+def apply(rep: Report, *, roots: list[Path]) -> tuple[Path | None, list[str], list[tuple[str, str]]]:
+    """Write the repairs of rep: moves, chmods, edits, then new files. Fail closed per file: a
+    path that resolves outside roots (SEC-01) or a file that changed since the scan (SEC-02) is
+    left untouched and reported as a failure; the backup of every target is taken first."""
+    applied: list[str] = []
+    failures: list[tuple[str, str]] = []
+    targets = list(rep.edits) + list(rep.new_files) + [s for s, _ in rep.moves]
+    where = backup(targets) if targets else None
+    _apply_moves(rep, roots, applied, failures)
+    if where:
+        log(1, f"backup: {where}")
+    _apply_chmods(rep, roots, applied, failures)
+    _apply_edits(rep, roots, applied, failures)
+    _apply_new_files(rep, roots, applied, failures)
     return where, applied, failures
 
 
@@ -6710,7 +6909,7 @@ def _change_details(path: Path, old: str, new: str) -> list[str]:
         try:
             o = json.loads(old) if old.strip() else {}
             n = json.loads(new) if new.strip() else {}
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return out
         if isinstance(o, dict) and isinstance(n, dict):
             add = sorted(set(n) - set(o))
@@ -7230,6 +7429,7 @@ def run_plugin_checks(scope: str, root: Path, policy: dict, rep: Report) -> None
 def dump_reference() -> dict:
     return {
         "docs_snapshot": DOCS_SNAPSHOT,
+        "groups": {name: {"source": row[0], "observed": row[1]} for name, row in REFERENCE_SOURCES.items()},
         "settings_keys": sorted(KNOWN_SETTINGS_KEYS),
         "hook_events": sorted(KNOWN_HOOK_EVENTS),
         "tools": sorted(KNOWN_TOOLS),
@@ -7305,7 +7505,7 @@ def dump_catalog() -> str:
         "# checks.<CODE>.severity: error|warn|info|off  ·  enabled: false to silence.\n"
         "# checks.<CODE>.action_fr/action_en: the '-> fix' line shown in --details.\n\n"
     )
-    return header + yaml.safe_dump(catalog_data(), sort_keys=True, allow_unicode=True, width=100)
+    return header + str(yaml.safe_dump(catalog_data(), sort_keys=True, allow_unicode=True, width=100))
 
 
 def load_catalog(path: Path) -> None:  # noqa: C901
@@ -7552,6 +7752,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         "--full-yes", action="store_true", help="run --fix and accept all local review actions without prompts"
     )
     ap.add_argument(
+        "--allow-deletions",
+        action="store_true",
+        help="with --full-yes and no terminal (CI, cron), also remove duplicate files; without it they are kept",
+    )
+    ap.add_argument(
         "--force",
         action="store_true",
         help="like --full-yes --generate, and also regenerate from scratch every file the tool generates "
@@ -7677,6 +7882,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     )
     ap.add_argument("--list-plugins", action="store_true", help="list discovered check plugins and exit")
     ap.add_argument(
+        "--list-tools",
+        action="store_true",
+        help="list the agent tools prism-ai-lint knows and what audit/fix/align/guard/convert do for each, then exit",
+    )
+    ap.add_argument(
         "--usage",
         action="store_true",
         help="measured token use of the project's recent Claude Code sessions (local transcripts, read only) and exit",
@@ -7714,6 +7924,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         args.full_yes = True
         args.generate = True
         state.force = True
+    if args.allow_deletions and not args.full_yes:
+        ap.error("--allow-deletions only applies with --full-yes or --force")
     if args.full_yes and args.format != "text":
         ap.error("--full-yes/--force requires --format text")
     if args.full_yes:
@@ -7757,6 +7969,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     state.verbosity, state.scaffold, state.show_all = args.verbose, not args.no_scaffold, args.all
     state.show_diff = args.diff
     state.align = args.align
+    state.generate = args.generate
     CHANGE_LOG.clear()
     state.min_level = args.min_level
     # Progress bar by default: interactive stderr, no -v (which logs per repo),
@@ -7778,6 +7991,12 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         return 0
     if args.usage:
         return run_usage(args)
+    if args.list_tools:  # static data: no scan, no plugin load
+        if args.format == "json":
+            print(json.dumps(ToolRegistry.as_json(), indent=2))
+        else:
+            print(ToolRegistry.markdown_table())
+        return 0
     if args.catalog:
         load_catalog(args.catalog)
     load_plugins(args.plugin_dir, PluginTrust.is_interactive(args.format, args.quiet) and not args.list_plugins)
@@ -7817,6 +8036,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         print(f"wrote {target} (read-only). Start the audit with:\n  claude --settings {target}")
         return 0
     log(1, f"prism-ai-lint {VERSION}")
+    log(1, f"reference data: oldest group compared with the docs on {ReferenceFreshness.oldest()}")
     detect_rtk(not args.no_cli and not args.no_rtk)
     detect_llmtrim(not args.no_cli)
     RTK["checked_cli"] = not args.no_cli and not args.no_rtk
@@ -7837,6 +8057,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             return 2
     DISCOVERY.clear()
     repos = [repo for t in targets for repo in discover_repos(t)]
+    state.write_roots = tuple(write_roots(repos))
     log(1, f"discovered {len(repos)} repositories")
     policy = load_policy(args.policy, repos)
     history = not args.no_history
@@ -7858,7 +8079,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                 1,
                 f"fix pass {n}: {len(current.edits) + len(current.new_files) + len(current.chmods)} change(s)",
             )
-            where, done, failed = apply(current)
+            where, done, failed = apply(current, roots=write_roots(repos))
             applied.extend(done)
             failures.extend(failed)
             if where:
@@ -7887,7 +8108,14 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     if args.interactive and args.format == "text":
         log(1, "starting interactive review")
         state.interactive_ran = True
-        if interactive(rep, repos, policy, bool(args.user or args.user_only), full_yes=args.full_yes):
+        if interactive(
+            rep,
+            repos,
+            policy,
+            bool(args.user or args.user_only),
+            full_yes=args.full_yes,
+            allow_deletions=args.allow_deletions,
+        ):
             rep = run_lint(repos, policy, args, history, phase="scan after interactive review")
             if args.fix:  # the review (e.g. commands -> skills) unlocks further repairs
                 rep = fix_passes(rep)
@@ -7950,6 +8178,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                 {
                     "cli_version": ".".join(map(str, state.cli_version)) if state.cli_version else None,
                     "feedback_schema_version": 1,
+                    "reference_observed": ReferenceFreshness.oldest(),
                     "repositories": [str(r) for r in repos],
                     "project_profiles": getattr(rep, "project_profiles", []),
                     "desktop_compatibility": rep.desktop_compatibility,

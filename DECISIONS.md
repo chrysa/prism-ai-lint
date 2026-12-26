@@ -4,6 +4,49 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-054 · Design contract content is checked for user interfaces only, sections are opt-in (amends D-044)
+D-044 stays the default: no section schema is imposed. For a project with a web, mobile, desktop or game interface
+(`ProjectProfiler.ui_surfaces`), `DesignContentChecker` adds four `info` findings: `DESIGN_ABSENT` (an inherited
+contract linked from an instruction file counts as present), `DESIGN_SECTION_MISSING` (only the sections listed in
+`[design] sections`), `DESIGN_RULE_UNTESTED` and `DESIGN_CONTRADICTION`. The last two judge only what one adapter can
+tell: accessibility tools named in `package.json` or a workflow, and hex colours of CSS custom properties. The checks of
+D-044 still run on any `DESIGN.md` that exists. `[design] path` belongs to the scanned project: a path that is absolute,
+leaves the project or is not Markdown is ignored. The outline is a proposal of `--generate`, never written without the
+critical-content review, never over a file. One repository walk serves every design check of a run. **Why:** a missing
+contract matters where there is an interface; elsewhere it is noise. **Reverse when:** these findings are ignored in
+practice, or a real token or accessibility report can be read instead.
+
+## D-053 · Reference data is sourced and dated per group, and its age is reported
+`REFERENCE_SOURCES` (`_reference.py`) gives each group of documented constants its page and the date it was last
+compared with it; a test fails when a documented constant has no group. `--dump-reference` prints the groups, JSON
+output carries `reference_observed` (the oldest date), and past `[freshness] max_age_days` (120, `0` = off)
+`REFERENCE_STALE` (info) names the stale groups. `scripts/reference_ages.py` lists them by age. The date used is UTC
+today, or `SOURCE_DATE_EPOCH` for reproducible runs. Nothing is fetched at run time. The 2026-12-25 comparison added
+settings keys, 14 tools, `Interrupt`, `PreSkillShellCommand` and three subagent fields, and moved the model lineup.
+It also took `forceLoginMethod` and `forceLoginOrgUUID` out of `PROJECT_DEAD_KEYS`: the reference now gives them
+project scope, so `--fix` was deleting a login restriction that applies. **Why:** one month constant for everything
+hid that kind of drift. **Reverse when:** the vendors publish a versioned schema that can be embedded as is.
+## D-052 · A static tool registry states what each mode does per agent tool
+`--list-tools` (text table or `--format json`, `tool_registry_schema_version: 1`) lists claude-code, codex,
+agents-md, gemini-cli, cursor, github-copilot and windsurf with the files read and the audit, fix, align, guard and
+convert level of each. The data is static (`tool_registry.py`) and tested against the hint table, the conversion
+adapters, `docs/tool-registry.md` and a `--fix --generate` run that must leave `fix: none` files untouched.
+**Why:** the capability per tool was spread over checkers and docs; consumers (ai-config distribution, the
+portfolio audit) need one versioned answer, and a claim such as "Gemini is never edited" must fail a test when it
+stops being true. **Reverse when:** adapters become plugins that declare their own capabilities.
+## D-051 · `--fix` writes are scope-gated and refused on stale files
+`apply()` takes the write roots (scanned repositories, Claude Code config dir, Codex home). A target that resolves,
+symlinks followed, outside them is not written, moved or chmodded; a file whose content differs from what the scan
+read, or that can no longer be read back, is not overwritten. Both are reported as `WRITE_FAILED` with the reason. The interactive review (`-i`, its
+proposals and the TUI writer) checks the same roots (`ensure_in_scope`) and skips the action with the reason.
+Backup directories are created `0700`.
+The guard blocks a hook payload that is valid JSON but not an object, and JSON nested past the parser's recursion
+limit reads as invalid JSON instead of crashing the scan. **Why:** the SEC-01..10 matrix (audit V1) reproduced each
+case: a repair followed `.claude/settings.json` to a file outside the repo, a concurrent edit was overwritten,
+backups of secret-bearing files were world-readable, `[]` on stdin let the guard allow, and `[[[…` crashed the run.
+A dotfiles setup that symlinks `~/.claude/settings.json` elsewhere now gets a report instead of a write: fail closed.
+**Reverse when:** a write outside the scope is needed and can be shown never to loosen; then add the target to the
+roots explicitly, do not drop the check.
 ## D-050 · `--usage` measures token use from local transcripts
 `prism-ai-lint [PATH] --usage` reads the newest `--usage-sessions` (10) transcripts of the project in
 `<config dir>/projects/<slug>/` and reports model calls and input / cache-read / cache-write / output tokens (one
@@ -477,7 +520,5 @@ This is non-negotiable — see [docs/FIXER_POLICY.md](docs/FIXER_POLICY.md) and
   repo-local (clone + run; `make docker-test` only for CI). Revisit if external adoption grows.
 - Cursor `.cursor/rules/*.mdc` frontmatter and size are checked (`CURSOR_*`); whether the
   other Cursor files need checks is open.
-- The docs snapshot in `_reference.py` is dated 2026-09. The October 2026 changes (headless
-  default permission mode, `Task(Name)` rules) come from the public changelog and third-party
-  roundups: refresh the snapshot from the official settings page, with the date, before
-  treating `HEADLESS_NO_PERMISSION_MODE` as more than a hint.
+- The `permission-rules` group was last compared with its page on 2026-10-11. Read that page again before treating
+  `HEADLESS_NO_PERMISSION_MODE` or `Task(Name)` rules as more than a hint.

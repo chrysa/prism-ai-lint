@@ -19,7 +19,7 @@ repos:
     - --branch
     - main
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.17.4
+  rev: v0.17.6
   hooks:
   - id: ruff
     name: ruff (lint)
@@ -58,7 +58,7 @@ repos:
     language: system
     pass_filenames: false
 - repo: https://github.com/igorshubovych/markdownlint-cli
-  rev: v0.50.0
+  rev: v0.50.1
   hooks:
   - args:
     - --fix

@@ -99,7 +99,7 @@ class PluginRegistry:
         context = SimpleNamespace(scope=scope, root=Path(root), policy=policy)
 
         def path(*parts: str) -> Path:
-            return context.root.joinpath(*parts)
+            return Path(context.root, *parts)
 
         def glob(pattern: str) -> list[Path]:
             try:
