@@ -280,6 +280,11 @@ def _frontmatter(*lines):
             "checked",
         ),
         (["d: a", "disable-model-invocation: true"], ['d: "a\\"', "disable-model-invocation: true", 'b: "'], "checked"),
+        (
+            ["d: a", "disable-model-invocation: true"],
+            ["d:", '  a.b: "x', "disable-model-invocation: true", '  x"'],
+            "checked",
+        ),
         (["disallowedTools: Bash"], ["disallowedTools: Bash", "disallowedTools: Read"], "cannot be checked"),
         (["mcpServers:", "  - a"], ["mcpServers:", "  - a", "  - b"], "inline mcpServers changed"),
     ],
@@ -391,6 +396,11 @@ def test_guard_blocks_an_oversized_guarded_write(linter_module, tmp_path, monkey
         (f"cd {tmp_path}/cfg/agents; echo x > a.md", tmp_path),
         ('echo x > "$CLAUDE_CONFIG_DIR/agents/a.md"', tmp_path),
         ("echo x > a.md", tmp_path / "cfg/agents"),
+        (f"echo x > {tmp_path}/cfg/projects/../agents/a.md", tmp_path),
+        (f"echo x > {tmp_path}/cfg/./agents/a.md", tmp_path),
+        (f"echo x > {tmp_path}/cfg//agents/a.md", tmp_path),
+        (f"cd {tmp_path}/cfg/projects && echo x > ../agents/a.md", tmp_path),
+        ("echo x > ../agents/a.md", tmp_path / "cfg/projects"),
         ("echo x > agents/a.md", tmp_path / "cfg"),
     ):
         assert guard.guard_check({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}), command

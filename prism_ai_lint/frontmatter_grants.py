@@ -15,10 +15,11 @@ class FrontmatterGrants:
     ODD_BREAK_RE = re.compile("[\x00\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
     COMMENT_RE = re.compile(r"(?m)(?:^|(?<=\s))#.*$")
     ALIAS_RE = re.compile(r"(?m)(?:^|[\s\[,:{])[*&]\w|(?:^|[\s\[,:{])!\S|<<")
-    PREFIX_RE = re.compile(r"[ \t]*(?:- +|[\w-]+:[ \t]+)*")  # list dashes and nested keys before a value
+    PREFIX_RE = re.compile(r"[ \t]*(?:-[ \t]+|[\w-]+:[ \t]+)*")  # list dashes and nested keys before a value
     QUOTED = r"\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'"
     CLOSED_RE = re.compile(rf"(?:{QUOTED})\s*(?:#.*)?")
     QUOTED_RE = re.compile(QUOTED)
+    INNER_OPENING_RE = re.compile(r"[:?-][ \t]+[\"'\[{]")  # after a key PREFIX_RE does not know, such as `a.b:`
     BLOCK_TEXT_RE = re.compile(r"[|>][+-]?\d?[+-]?\s*(?:#.*)?")
     CONTINUATION = (" ", "\t", "-", "#", "]", "}")  # start of a line that belongs to the key above, or a comment
     YAML_MARKS = frozenset({"-", ">", "|", ">-", "|-", ">+", "|+"})
@@ -69,7 +70,10 @@ class FrontmatterGrants:
             elif line.startswith(self.CONTINUATION) and key:
                 parts[key].append(line)
                 if not (is_text and line[0] in " \t"):
-                    self._check_closed(line, line[self.PREFIX_RE.match(line).end() :])  # type: ignore[union-attr]
+                    value = self.PREFIX_RE.sub("", line, count=1)
+                    self._check_closed(line, value)
+                    if value[:1] not in ("'", '"', "[", "{") and self.INNER_OPENING_RE.search(value):
+                        self.unreadable.add(line.strip())
             else:
                 self.unreadable.add(line.strip())
         self._raw = {k: "\n".join(v) for k, v in parts.items()}

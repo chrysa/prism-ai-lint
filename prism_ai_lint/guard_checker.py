@@ -947,7 +947,11 @@ class GuardChecker:
             f"{t}{h.removeprefix(user)}" for h in homes if h.startswith(f"{user}/") for t in ("~", "$home")
         }
         text = cmd.casefold().replace("${home}", "$home").replace("\\", "/")
+        text = re.sub(r"/(?:\./|/)+", "/", text)
         named = "|".join(map(re.escape, sorted(names)))
+        inside = any(c.startswith(f"{h}/") for h in homes for c in here)
+        if ".." in text and (inside or re.search(rf"(?:{named})\b", text)):
+            return True  # `projects/../agents`: where it ends is not computed
         return "claude_config_dir" in text or bool(re.search(rf"(?:{named})(?:{kinds}\b|/?(?=[\s;&|'\")]|$))", text))
 
     @staticmethod
