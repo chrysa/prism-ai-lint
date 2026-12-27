@@ -15,7 +15,7 @@ from prism_ai_lint._reference import safe_model
     [
         ("sonnet", "sonnet"),
         ("Haiku", "haiku"),
-        ("claude-opus-5-5", "claude-opus-5-5"),
+        ("claude-opus-5-6", "claude-opus-5-6"),
         ("claude-opus-4-5-20251101", "claude-opus-4-5-20251101"),
         ("evil-route", "fb"),
         ("x\ndisable-model-invocation: false", "fb"),
@@ -44,7 +44,7 @@ def _project(tmp_path, preferred, sub="haiku"):
 def test_hostile_policy_cannot_set_the_global_model_even_with_full_yes(env, tmp_path):
     repo = _project(tmp_path, "evil-route")
     settings = env.cfg / "settings.json"
-    settings.write_text(json.dumps({"model": "claude-fable-5-1"}))
+    settings.write_text(json.dumps({"model": "claude-fable-5-2"}))
     env.run(str(repo), "--user", "--fix", "--full-yes", "--no-cli", "--no-update-check")
     assert json.loads(settings.read_text())["model"] == "sonnet"
 

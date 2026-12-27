@@ -24,10 +24,13 @@ from prism_ai_lint._reference import (
     SKILL_TYPOS,
 )
 from prism_ai_lint._runtime import _writable, log, read_text
+from prism_ai_lint.frontmatter_grants import FrontmatterGrants
 from prism_ai_lint.instruction_checker import InstructionChecker
 from prism_ai_lint.report import Report
 
 AGENT_NAME_MAX = 256  # longer names are skipped at load
+SKILL_GRANTS = ("allowed-tools", "hooks")  # fields that pre-approve calls or run commands
+AGENT_GRANTS = ("permissionMode", "hooks", "mcpServers")
 
 
 class SkillAgentChecker:
@@ -35,6 +38,29 @@ class SkillAgentChecker:
 
     def __init__(self, instructions: InstructionChecker) -> None:
         self._instructions = instructions
+
+    @staticmethod
+    def granted(text: str, keys: tuple[str, ...]) -> str:
+        """The fields of this frontmatter that would grant something once Claude Code reads it; "" when none."""
+        grants = FrontmatterGrants(text)
+        found = [k for k in keys if (grants.loose_mode() if k == "permissionMode" else grants.raw(k))]
+        return ", ".join(found + sorted(grants.unreadable))
+
+    def _offset_left_to_the_human(self, path: Path, text: str, keys: tuple[str, ...], rep: Report) -> bool:
+        """Claude Code ignores a frontmatter that is not on line 1: never move one that grants something (D-057)."""
+        if not (granted := self.granted(text, keys)):
+            return False
+        msg = f"frontmatter not on line 1, so it is ignored; moving it would switch on {granted} (not changed)"
+        rep.add("warn", "FRONTMATTER_OFFSET", path, msg)
+        return True
+
+    @staticmethod
+    def _hold_back(path: Path, code: str, renames: dict[str, str], keys: list[str], rep: Report) -> set[str]:
+        """Take out of renames the misspelt keys whose correct name would grant something (D-057)."""
+        for key in keys:
+            msg = f"{key} is ignored by Claude Code; {renames.pop(key)} would switch its grant on (not changed)"
+            rep.add("warn", code, path, msg)
+        return set(keys)
 
     @staticmethod
     def _references_support_file(skill_dir: Path, text: str) -> bool:
@@ -61,11 +87,17 @@ class SkillAgentChecker:
                     pass
                 rep.add("error", "SKILL_MISSING", d, "directory without SKILL.md")
                 return None
+            if granted := self.granted(read_text(alt) or "", SKILL_GRANTS):
+                msg = f"{alt.name} must be named SKILL.md; that would switch on {granted} (not copied, decide by hand)"
+                rep.add("error", "SKILL_MISSING", d, msg)
+                return None
             rep.add("error", "SKILL_MISSING", d, f"{alt.name} must be named SKILL.md (copied)", True)
             rep.new_files[sk] = (read_text(alt) or "", 0o644)
         text = rep.current(sk) or ""
         meta, offset = split_frontmatter(text)
         new = text
+        if offset and self._offset_left_to_the_human(sk, text, SKILL_GRANTS, rep):
+            return d.name
         if offset:
             rep.add(
                 "warn",
@@ -78,6 +110,7 @@ class SkillAgentChecker:
         if meta is None:
             meta = {}
         renames = {k: SKILL_TYPOS[k] for k in meta if k in SKILL_TYPOS and SKILL_TYPOS[k] not in meta}
+        held = self._hold_back(sk, "SKILL_FIELD", renames, [k for k, v in renames.items() if v in SKILL_GRANTS], rep)
         if renames:
             rep.add(
                 "warn",
@@ -105,7 +138,7 @@ class SkillAgentChecker:
                 pending_when = None
         else:
             pending_when = None
-        unknown = [k for k in meta if k not in SKILL_FIELDS]
+        unknown = [k for k in meta if k not in SKILL_FIELDS and k not in held]
         move_meta: list[str] = []
         if pending_when and trig_key:
             unknown = [k for k in unknown if k not in ("trigger", "triggers")] + [trig_key]
@@ -286,6 +319,8 @@ class SkillAgentChecker:
         text = read_text(f) or ""
         meta, offset = split_frontmatter(text)
         meta = meta or {}
+        if offset and self._offset_left_to_the_human(f, text, AGENT_GRANTS, rep):
+            return
         new = text.lstrip("\ufeff \t\r\n") if offset else text
         if offset:
             rep.add(
@@ -296,6 +331,8 @@ class SkillAgentChecker:
                 True,
             )
         renames = {k: AGENT_TYPOS[k] for k in meta if k in AGENT_TYPOS and AGENT_TYPOS[k] not in meta}
+        loose = [k for k, v in renames.items() if v == "permissionMode" and FrontmatterGrants(text).loose_mode(k)]
+        held = self._hold_back(f, "AGENT_FIELD", renames, loose, rep)
         if renames:
             rep.add(
                 "warn",
@@ -306,7 +343,7 @@ class SkillAgentChecker:
             )
             meta = {renames.get(k, k): v for k, v in meta.items()}
         for k in meta:
-            if k not in AGENT_FIELDS:
+            if k not in AGENT_FIELDS and k not in held:
                 rep.agent_unknown.setdefault(k, []).append(f)
         agent_name = str(meta.get("name") or "")
         if agent_name.startswith("-") or ":" in agent_name or len(agent_name) > AGENT_NAME_MAX:

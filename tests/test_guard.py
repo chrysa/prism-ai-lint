@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -234,6 +235,297 @@ def test_guard_frontmatter_extension(linter_module):
     old = "---\nallowed-tools: Read\n---\nInspect.\n"
     new = "---\nallowed-tools: Read Bash\n---\nInspect.\n"
     assert checker.frontmatter_violations(old, new) == ["allowed-tools extended"]
+
+
+def _frontmatter(*lines):
+    return "\n".join(["---", "name: x", *lines, "---", "Inspect.", ""])
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "violation"),
+    [
+        ([], ["allowed-tools:", "  - Bash(*)"], "allowed-tools extended"),
+        ([], ["allowed-tools:", "- 'Bash(*)'"], "allowed-tools extended"),
+        ([], ["allowed-tools: >", "  Bash(*)"], "allowed-tools extended"),
+        (["allowed-tools: Bash(git add *) Read"], ["allowed-tools: Bash(git *) Read"], "allowed-tools extended"),
+        (["allowed-tools: Read"], ["allowed-tools: Read", "allowed-tools: Bash"], "allowed-tools extended"),
+        ([], ['"allowed-tools": Bash(*)'], "cannot be checked"),
+        ([], ["<<: {allowed-tools: Bash}"], "cannot be checked"),
+        ([], ["permissionMode: bypassPermissions # ok"], "permissionMode loosened"),
+        ([], ["permissionMode:", "  bypassPermissions"], "permissionMode loosened"),
+        (["tools: Read, Grep"], ["color: red"], "tools removed"),
+        (["tools: Read, Grep"], ["tools: # Read, Grep"], "tools removed"),
+        (["disallowedTools:", "  - Bash", "  - Write"], ["disallowedTools:", "  - Write"], "disallowed tools reduced"),
+        (["disallowedTools: Bash"], ["disallowedTools: # Bash"], "disallowed tools reduced"),
+        (["disable-model-invocation: true"], ["disable-model-invocation: false # true"], "invocation removed"),
+        (["hooks:", "  Stop: a"], ["hooks:", "  Stop: b"], "frontmatter hooks changed"),
+        ([], ["hooks:", "  Stop: b"], "frontmatter hooks added"),
+        ([], ["#\u2028x:", "  name: a", "  allowed-tools: Bash(*)"], "cannot be checked"),
+        (
+            ["allowed-tools:", "  - Read", "  # - Bash(*)"],
+            ["allowed-tools:", "  - Read", "  - Bash(*)"],
+            "tools extended",
+        ),
+        ([], ['d: "a', '---- b"', "allowed-tools: Bash(*)"], "cannot be checked"),
+        (['"allowed-tools":', "  - Read"], ['"allowed-tools":', "  - Read", "  - Bash(*)"], "cannot be checked"),
+        (["d: &a Read", "allowed-tools: *a"], ["d: &a Bash", "allowed-tools: *a"], "cannot be checked"),
+        (["d: a", "disable-model-invocation: true"], ['d: "a', "disable-model-invocation: true", 'b: "'], "be checked"),
+        (["disable-model-invocation: true"], ["disable-model-invocation: [true]"], "invocation removed"),
+        (["disallowedTools: Bash"], ["disallowedTools:", "  note: Bash"], "cannot be checked"),
+        (["permissionMode: plan"], ["permissionMode: default"], "permissionMode loosened"),
+        (["tools: Read"], ["tools: Read", "memory: project"], "memory added"),
+        (
+            ["d: a", "disable-model-invocation: true"],
+            ["d:", '  "a', "disable-model-invocation: true", '  "'],
+            "checked",
+        ),
+        (["d: a", "disable-model-invocation: true"], ['d: "a\\"', "disable-model-invocation: true", 'b: "'], "checked"),
+        (
+            ["d: a", "disable-model-invocation: true"],
+            ["d:", '  a.b: "x', "disable-model-invocation: true", '  x"'],
+            "checked",
+        ),
+        (["disallowedTools: Bash"], ["disallowedTools: Bash", "disallowedTools: Read"], "cannot be checked"),
+        (["mcpServers:", "  - a"], ["mcpServers:", "  - a", "  - b"], "inline mcpServers changed"),
+    ],
+)
+def test_guard_reads_every_frontmatter_form(linter_module, old, new, violation):
+    """Red on base for most rows: the guard read only `key: value` and let the grant through."""
+    found = linter_module._guard_checker().frontmatter_violations(_frontmatter(*old), _frontmatter(*new))
+    assert any(violation in v for v in found)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (["allowed-tools: Read, Bash(git add *)"], ["allowed-tools:", "  - 'Bash(git add *)'", '  - "Read"']),
+        (["allowed-tools: Read Bash(*)"], ["allowed-tools: [Read]"]),
+        ([], ["permissionMode: plan # read first", "# a comment", "description: a - b"]),
+        (["permissionMode: auto"], ["permissionMode: default"]),
+        (["disallowedTools: Bash"], ["disallowedTools: [Bash, Write]", "disable-model-invocation: yes"]),
+        (["hooks:", "  Stop: a"], []),
+        (["metadata:", "  a: b"], ["metadata:", "  a: c", "  allowed-tools: Bash"]),
+    ],
+)
+def test_guard_lets_neutral_frontmatter_edits_through(linter_module, old, new):
+    assert linter_module._guard_checker().frontmatter_violations(_frontmatter(*old), _frontmatter(*new)) == []
+
+
+def test_guard_sees_frontmatter_that_starts_to_work(linter_module):
+    """Red on base: the block grants nothing until `---` is on line 1."""
+    grants = _frontmatter("allowed-tools: Bash(*)")
+    guard = linter_module._guard_checker()
+    assert guard.frontmatter_violations("\n" + grants, grants) == ["allowed-tools extended"]
+    assert guard.frontmatter_violations("\n" + grants, "\n" + grants + "more\n") == []
+
+
+@pytest.mark.parametrize("first", ["\n---\n", "---#\n", "---d: x\n"])
+def test_guard_sees_frontmatter_that_stops_working(linter_module, first):
+    """Red on base: the restrictions were still counted although Claude Code no longer read them."""
+    old = _frontmatter("disable-model-invocation: true", "disallowed-tools: Bash")
+    found = linter_module._guard_checker().frontmatter_violations(old, first + old.split("\n", 1)[1])
+    assert {"disable-model-invocation removed", "disallowed tools reduced"} <= set(found)
+
+
+@pytest.mark.parametrize(
+    "new", ["---\nallowed-tools: Bash(*)\n ---\nBody\n", "---\nallowed-tools: Bash(*) ---\nBody\n"]
+)
+def test_guard_blocks_a_frontmatter_without_a_clean_end(linter_module, new):
+    assert linter_module._guard_checker().frontmatter_violations("", new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "blocked"),
+    [
+        ("Read.\n", "- Diff: !`gh pr diff`\n", True),
+        ("- Diff: !`git diff`\n", "- Diff: !`git diff`\n- !`rm x`\n", True),
+        ("```!\ngit diff\n```\n", "```!\nrm x\n```\n", True),
+        ("```!\necho `a`\n```\n", "```!\necho `a`; rm x\n```\n", True),
+        ("Read.\n", "Then ```!\nrm x\n", True),
+        ("- Diff: !`git diff`\n", "- Changes: !`git diff`\n", False),
+    ],
+)
+def test_guard_sees_each_injected_command(linter_module, old, new, blocked):
+    """Red on base: only a command at the start of a line, and only the first one, was seen."""
+    assert bool(linter_module._guard_checker().frontmatter_violations(old, new)) is blocked
+
+
+@pytest.mark.parametrize("body", ["\n" * 400_000, "k: v\n" + "-\n" * 400_000, "`!" * 400_000])
+def test_guard_frontmatter_time_is_linear(linter_module, body):
+    start = time.process_time()
+    linter_module._guard_checker().frontmatter_violations("", "---\n" + body + "\n---\n" + body)
+    assert time.process_time() - start < 10
+
+
+@pytest.mark.parametrize("name", ["SKILL.md", "settings.json"])
+def test_guard_blocks_an_edit_it_cannot_replay(linter_module, tmp_path, name):
+    """Red on base: a text not found (CRLF file, LF old_string) was judged as "no change"."""
+    target = tmp_path / ".claude/skills/a" / name
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"---\r\nname: x\r\nallowed-tools: Read\r\n---\r\n")
+    old, new = "name: x\nallowed-tools: Read", "name: x\nallowed-tools: Bash(*)"
+    guard = linter_module._guard_checker()
+    for tool, edit in (
+        ("Edit", {"old_string": old, "new_string": new}),
+        ("MultiEdit", {"edits": [{"old_string": old, "new_string": new}]}),
+    ):
+        reason = guard.guard_check(
+            {"tool_name": tool, "cwd": str(tmp_path), "tool_input": {"file_path": str(target), **edit}}
+        )
+        assert reason and "cannot verify" in reason
+
+
+def test_guard_blocks_an_edit_of_a_workflow_it_cannot_replay(linter_module, tmp_path):
+    target = tmp_path / ".github/workflows/a.yml"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"on: push\r\njobs: x\r\n")
+    call = {"file_path": str(target), "old_string": "on: push\njobs", "new_string": "on: pull_request_target\njobs"}
+    data = {"tool_name": "Edit", "cwd": str(tmp_path), "tool_input": call}
+    assert linter_module._guard_checker().guard_check(data)
+
+
+def test_guard_blocks_an_oversized_guarded_write(linter_module, tmp_path, monkeypatch):
+    """Red on base: a huge first write made the file unreadable, so the next one was not judged."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    guard = linter_module._guard_checker()
+    call = {"file_path": str(tmp_path / "cfg/agents/a.md"), "content": "x" * 1_000_001}
+    assert guard.guard_check({"tool_name": "Write", "cwd": str(tmp_path), "tool_input": call})
+    assert guard.guard_check({"tool_name": "Bash", "tool_input": {"command": f"echo x > {tmp_path}/cfg/agents/a.md"}})
+    for command, cwd in (
+        (f"cd {tmp_path}/cfg && echo x > agents/a.md", tmp_path),
+        (f"cd {tmp_path}/cfg/agents; echo x > a.md", tmp_path),
+        ('echo x > "$CLAUDE_CONFIG_DIR/agents/a.md"', tmp_path),
+        ("echo x > a.md", tmp_path / "cfg/agents"),
+        (f"echo x > {tmp_path}/cfg/projects/../agents/a.md", tmp_path),
+        (f"echo x > {tmp_path}/cfg/./agents/a.md", tmp_path),
+        (f"echo x > {tmp_path}/cfg//agents/a.md", tmp_path),
+        (f"cd {tmp_path}/cfg/projects && echo x > ../agents/a.md", tmp_path),
+        ("echo x > ../agents/a.md", tmp_path / "cfg/projects"),
+        ("echo x > agents/a.md", tmp_path / "cfg"),
+    ):
+        assert guard.guard_check({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}), command
+    harmless = {"command": f"echo x > {tmp_path}/cfg/projects/notes.txt"}
+    assert guard.guard_check({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": harmless}) is None
+    call["file_path"] = str(tmp_path / "data.txt")
+    assert guard.guard_check({"tool_name": "Write", "cwd": str(tmp_path), "tool_input": call}) is None
+
+
+def test_guard_covers_the_real_path_of_a_linked_config_folder(linter_module, tmp_path, monkeypatch):
+    (tmp_path / "real/agents").mkdir(parents=True)
+    try:
+        (tmp_path / "cfg").symlink_to(tmp_path / "real", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    path = tmp_path.resolve() / "real/agents/a.md"
+    found = linter_module._guard_checker()._text_file_violations(path, "", _frontmatter("permissionMode: auto"))
+    assert found == ["permissionMode loosened"]
+
+
+@pytest.fixture
+def linked(tmp_path, monkeypatch):
+    """A user skill, a user agent and a project skill that are symlinks into another repository."""
+    root = tmp_path.resolve()
+    for rel in ("repo/skills/a", "repo/skills/b", "repo/agents", "cfg/skills", "cfg/agents", "app/.claude/skills"):
+        (root / rel).mkdir(parents=True)
+    (root / "repo/agents/x.md").write_text(_frontmatter(), encoding="utf-8")
+    try:
+        (root / "cfg/skills/a").symlink_to(root / "repo/skills/a", target_is_directory=True)
+        (root / "app/.claude/skills/b").symlink_to(root / "repo/skills/b", target_is_directory=True)
+        (root / "cfg/agents/x.md").symlink_to(root / "repo/agents/x.md")
+    except OSError:
+        pytest.skip("symlinks are not available")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root / "cfg"))
+    return root
+
+
+@pytest.mark.parametrize(
+    ("rel", "blocked"),
+    [
+        ("repo/skills/a/SKILL.md", True),
+        ("repo/skills/b/SKILL.md", True),
+        ("repo/agents/x.md", True),
+        ("repo/agents/unlinked.md", False),
+        ("repo/docs/a.md", False),
+    ],
+)
+def test_guard_judges_linked_assets_by_their_real_path(linter_module, linked, rel, blocked):
+    """Red on base: the real path of a linked skill or agent is outside every config folder."""
+    call = {"file_path": str(linked / rel), "content": _frontmatter("allowed-tools: Bash(*)")}
+    reason = linter_module._guard_checker().guard_check(
+        {"tool_name": "Write", "cwd": str(linked / "app"), "tool_input": call}
+    )
+    assert bool(reason) is blocked
+
+
+def test_guard_judges_plugin_sources(linter_module, tmp_path):
+    """Red on base: a plugin repository keeps its agents outside .claude."""
+    (tmp_path / "plug/.claude-plugin").mkdir(parents=True)
+    grants = _frontmatter("permissionMode: auto")
+    for rel, blocked in (("plug/agents/x.md", True), ("other/agents/x.md", False), ("plug/docs/x.md", False)):
+        call = {"file_path": str(tmp_path / rel), "content": grants}
+        data = {"tool_name": "Write", "cwd": str(tmp_path), "tool_input": call}
+        assert bool(linter_module._guard_checker().guard_check(data)) is blocked, rel
+
+
+def test_guard_shell_access_to_plugin_sources(linter_module, tmp_path):
+    (tmp_path / "plug/.claude-plugin").mkdir(parents=True)
+    (tmp_path / "plug/agents").mkdir()
+    for command, cwd, blocked in (
+        ("echo x > plug/agents/x.md", tmp_path, True),
+        ("echo x > x.md", tmp_path / "plug/agents", True),
+        ("echo x > README.md", tmp_path / "plug", False),
+    ):
+        data = {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}
+        assert bool(linter_module._guard_checker().guard_check(data)) is blocked, command
+
+
+def test_guard_follows_nested_links_and_linked_folders(linter_module, linked):
+    """Red on base: only the direct entries of a config folder were read."""
+    (linked / "repo/deep").mkdir()
+    (linked / "repo/deep/SKILL.md").write_text(_frontmatter(), encoding="utf-8")
+    (linked / "cfg/skills/group/one").mkdir(parents=True)
+    (linked / "cfg/skills/group/one/SKILL.md").symlink_to(linked / "repo/deep/SKILL.md")
+    (linked / "repo/team").mkdir()
+    (linked / "app/.claude/agents").symlink_to(linked / "repo/team", target_is_directory=True)
+    for rel in ("repo/deep/SKILL.md", "repo/team/new.md"):
+        call = {"file_path": str(linked / rel), "content": _frontmatter("permissionMode: auto")}
+        data = {"tool_name": "Write", "cwd": str(linked / "app"), "tool_input": call}
+        assert linter_module._guard_checker().guard_check(data), rel
+
+
+def test_guard_shell_access_to_linked_assets(linter_module, linked):
+    guard = linter_module._guard_checker()
+    for command, blocked in (
+        (f"echo x > {linked}/repo/agents/x.md", True),
+        (f"python3 {linked}/cfg/skills/a/run.py --out result.txt", False),
+        (f"python3 {linked}/repo/skills/a/run.py", False),
+        (f"python3 {linked}/cfg/skills/a/run.py {linked}/cfg/agents/x.md", True),
+        (f"python3 {linked}/cfg/skills/a/run.py > {linked}/cfg/agents/x.md", True),
+        (f"python3 -c 'open(\"{linked}/cfg/agents/x.md\")'", True),
+        (f"cat {linked}/repo/agents/x.md", False),
+        (f"cd {linked}/repo && echo x > agents/x.md", True),
+        (f"cd {linked} && cd repo/agents; echo x > x.md", True),
+        (f"cp a.md {linked}/repo/agents", True),
+        (f"sed -i s/a/b/ {linked}/repo/agents/*.md", True),
+        ("echo x > ../repo/skills/a/SKILL.md", True),
+        ("echo x > ../repo/docs/a.md", False),
+        (f"echo x > {linked}/repo/skills/a/data.json", False),
+        (f"git -C {linked}/repo log > out.txt", False),
+        (f"python3 a.py${{IFS}}{linked}/cfg/agents/x.py", True),
+        (f"python3 {linked}/cfg/skills/a/{{run.py,../../agents/x.py}}", True),
+    ):
+        data = {"tool_name": "Bash", "cwd": str(linked / "app"), "tool_input": {"command": command}}
+        assert bool(guard.guard_check(data)) is blocked, command
+
+
+def test_guard_covers_a_custom_config_folder(linter_module, tmp_path, monkeypatch):
+    """Red on base: only folders named .claude were read."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    guard = linter_module._guard_checker()
+    grants = _frontmatter("allowed-tools: Bash(*)")
+    assert guard._text_file_violations(tmp_path / "cfg/skills/a/SKILL.md", "", grants) == ["allowed-tools extended"]
+    assert guard._text_file_violations(tmp_path / "docs/a.md", "", grants) == []
 
 
 def test_guard_toml_parser_unavailable(linter_module, monkeypatch):

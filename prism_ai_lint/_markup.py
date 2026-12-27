@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import re
+from bisect import bisect_right
 from pathlib import Path
 
 from prism_ai_lint._runtime import read_text
 
+FENCE_MIN = 3  # backticks or tildes that open a fenced block
 IMPORT_RE = re.compile(r"(?<![\w@`])@((?:~/|\.{1,2}/|/)?[\w.\-/]+[\w/])")
 
 
@@ -59,16 +61,59 @@ def set_frontmatter(text: str, updates: dict[str, str], renames: dict[str, str] 
     return "---\n" + "\n".join(lines) + "\n---\n\n" + text.lstrip("\n")
 
 
+def _fence(line: str) -> tuple[str, int]:
+    """(marker character, run length) of a line that starts with a code fence, else ("", 0)."""
+    body = line.lstrip(" \t")
+    mark = body[:1]
+    run = len(body) - len(body.lstrip(mark)) if mark in ("`", "~") and mark else 0
+    return (mark, run) if run >= FENCE_MIN else ("", 0)
+
+
+def split_fences(text: str) -> tuple[list[str], str]:
+    """(content of each closed fenced block, text without them). The closers are indexed first, so many
+    unclosed fences cost one lookup each. A run may be closed by a shorter one when no equal run follows."""
+    lines = text.split("\n")
+    closers: dict[tuple[str, int], list[int]] = {}
+    for i, line in enumerate(lines):
+        mark, run = _fence(line)
+        if run and len(line.strip(" \t")) == run:
+            closers.setdefault((mark, run), []).append(i)
+    blocks: list[str] = []
+    prose: list[str] = []
+    i = 0
+    while i < len(lines):
+        mark, run = _fence(lines[i])
+        end = -1
+        for size in range(run, FENCE_MIN - 1, -1):
+            candidates = closers.get((mark, size), [])
+            at = bisect_right(candidates, i)
+            if at < len(candidates):
+                end = candidates[at]
+                break
+        if end == -1:
+            prose.append(lines[i])
+            i += 1
+        else:
+            blocks.append("\n".join(lines[i + 1 : end]))
+            prose.append("")
+            i = end + 1
+    return blocks, "\n".join(prose)
+
+
 def strip_code(text: str) -> str:
     """Remove fenced blocks and inline code spans (imports inside them are literal).
     Fences may be indented (e.g. nested in a numbered list), so allow leading
     whitespace on the opening and closing lines."""
-    text = re.sub(r"(?ms)^[ \t]*(```+|~~~+)[^\n]*\n.*?^[ \t]*\1[ \t]*$", "", text)
-    return re.sub(r"`[^`\n]*`", "", text)
+    return re.sub(r"`[^`\n]*`", "", split_fences(text)[1])
 
 
 def strip_html_comments(text: str) -> str:
-    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    """Remove closed comments. Plain searches, not a regex: many unclosed `<!--` would make it quadratic."""
+    out, position = [], 0
+    while (start := text.find("<!--", position)) != -1 and (end := text.find("-->", start + 4)) != -1:
+        out.append(text[position:start])
+        position = end + 3
+    return "".join(out) + text[position:]
 
 
 def import_targets(path: Path, text: str) -> list[tuple[str, Path]]:

@@ -54,15 +54,12 @@ warn_return_any = true
 warn_unused_ignores = true
 ignore_missing_imports = true
 allow_redefinition = true
-# type-arg/no-untyped-* are stylistic (bare generics, unannotated defs). The
-# remaining no-any-return/attr-defined/index/arg-type/assignment/type-var cases
-# are mypy failing to narrow dict/JSON values and regex groups in this dynamically
-# shaped script; the real None-indexing bugs it found have been fixed. Annotating
-# them fully is deferred. Keep the checks that catch genuine defects (call args on
-# known signatures, undefined names, redefinitions, unreachable).
+# type-arg/no-untyped-* are stylistic (bare generics, unannotated defs); type-var and
+# misc are mypy failing to narrow dynamically shaped values. Never add a code here:
+# no-any-return, attr-defined, index, arg-type and assignment are enforced.
 disable_error_code = [
     "type-arg", "no-untyped-def", "no-untyped-call", "var-annotated",
-    "no-any-return", "attr-defined", "index", "arg-type", "assignment", "type-var", "misc",
+    "type-var", "misc",
 ]
 
 [tool.pytest.ini_options]

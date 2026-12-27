@@ -36,7 +36,7 @@ class JsonKeyOrder:
         """Return `new` with sorted keys when `original` had sorted keys and `new` lost that order."""
         try:
             before, after = json.loads(original), json.loads(new)
-        except ValueError:
+        except (ValueError, RecursionError):
             return new
         if new != json.dumps(after, indent=2, ensure_ascii=False) + "\n":
             return new  # not produced by dump_json: hand-shaped text is left alone

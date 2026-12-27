@@ -52,9 +52,9 @@ Scenarios, each with at least one fixture:
 
 ## Acceptance criteria
 
-- [ ] `tests/security/` (or `tests/test_sec_*.py`) holds one module per scenario, named by SEC id.
-- [ ] Each test documents the expected outcome in its docstring.
-- [ ] A coverage table in TESTING.md maps SEC-01..10 to tests and states covered / bug filed.
+- [x] `tests/security/` (or `tests/test_sec_*.py`) holds one module per scenario, named by SEC id.
+- [x] Each test documents the expected outcome in its docstring.
+- [x] A coverage table in TESTING.md maps SEC-01..10 to tests and states covered / bug filed.
 - [ ] Every reproduced bug has a GitHub issue linked from the table.
 - [ ] CI runs the matrix; no test is skipped without a reason string.
 

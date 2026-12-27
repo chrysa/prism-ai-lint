@@ -10,6 +10,7 @@ when the keys below and the real output disagree.
 | Key | Type | Meaning |
 | --- | ---- | ------- |
 | `feedback_schema_version` | int | Version of this shape |
+| `reference_observed` | string | ISO date of the reference group compared with the docs the longest ago |
 | `cli_version` | string or null | Claude Code CLI version found, null when not probed |
 | `repositories` | list of strings | Scanned repositories |
 | `project_profiles` | list of objects | Detected profile per repository (see below) |

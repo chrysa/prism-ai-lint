@@ -39,7 +39,7 @@ class SubagentModelChecker:
         for path in settings_files:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 continue
             if isinstance(data, dict) and isinstance(data.get("model"), str) and data["model"]:
                 return str(data["model"])

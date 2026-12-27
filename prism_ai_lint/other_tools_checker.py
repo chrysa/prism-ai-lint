@@ -57,7 +57,7 @@ class OtherToolsChecker:
             return
         try:
             cfg = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if not isinstance(cfg, dict):
             return

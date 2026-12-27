@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from collections.abc import Callable
 
 
 class Tty:
     def __init__(self, home_formatter: Callable[[str], str] | None = None) -> None:
-        on = os.sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+        on = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
         c = lambda code: f"\033[{code}m" if on else ""
         self.b, self.dim, self.r, self.red, self.grn, self.yel, self.cyan = (
             c(1),

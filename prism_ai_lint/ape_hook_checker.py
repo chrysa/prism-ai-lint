@@ -11,6 +11,7 @@ match too broadly. Reports only: nothing here edits a hook.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -24,15 +25,23 @@ SETTINGS = ("settings.json", "settings.local.json")
 BROAD_CASE = re.compile(r"""case\s+["']?\$\{?\w+\}?["']?\s+in\s+\*\\?["']?/[\w.-]+\\?["']?\*""")
 
 
+def _settings_object(path: Path) -> Any:
+    """The parsed settings file, or {} when it is unreadable or not JSON: another check reports
+    the syntax error, this one only reads hooks."""
+    try:
+        return lenient_json(read_text(path) or "{}")[0]
+    except json.JSONDecodeError:
+        return {}
+
+
 def _prompt_commands(settings: Any) -> list[str]:
     """Commands of the UserPromptSubmit hooks of a settings object."""
     hooks = settings.get("hooks") if isinstance(settings, dict) else None
     blocks = hooks.get("UserPromptSubmit") if isinstance(hooks, dict) else None
     out: list[str] = []
     for block in blocks if isinstance(blocks, list) else []:
-        for handler in block.get("hooks", []) if isinstance(block, dict) else []:
-            if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                out.append(handler["command"])  # noqa: PERF401
+        handlers = block.get("hooks", []) if isinstance(block, dict) else []
+        out.extend(h["command"] for h in handlers if isinstance(h, dict) and isinstance(h.get("command"), str))
     return out
 
 
@@ -44,7 +53,7 @@ class ApeHookChecker:
         for name in SETTINGS:
             path = repo / ".claude" / name
             if path.is_file():
-                commands += [(path, c) for c in _prompt_commands(lenient_json(read_text(path) or "{}")[0])]
+                commands += [(path, c) for c in _prompt_commands(_settings_object(path))]
         script = repo / HOOK_REL
         wired = [(p, c) for p, c in commands if "ape_hook" in c]
         if script.is_file():
@@ -70,7 +79,7 @@ class ApeHookChecker:
         for name in SETTINGS:
             path = config_dir / name
             if path.is_file():
-                commands = [(path, c) for c in _prompt_commands(lenient_json(read_text(path) or "{}")[0])]
+                commands = [(path, c) for c in _prompt_commands(_settings_object(path))]
                 self._broad(commands, rep)
 
     @staticmethod
