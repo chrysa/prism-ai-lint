@@ -81,6 +81,7 @@ A PreToolUse hook that **blocks** (exit 2 + reason) any Edit/Write/Bash that wou
   every restriction, because Claude Code reads it on line 1 only;
 - edit a guarded file with an `old_string` that is not in it as written (line endings, quotes), or make it larger than
   1 MB: the result cannot be judged;
+- write with a shell command that names the user config folder, its skills, agents or commands, or runs from there;
 - add attribution;
 - edit a protected path;
 - turn valid strict-JSON config into something looser or invalid.

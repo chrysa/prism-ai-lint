@@ -15,6 +15,11 @@ class FrontmatterGrants:
     ODD_BREAK_RE = re.compile("[\x00\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
     COMMENT_RE = re.compile(r"(?m)(?:^|(?<=\s))#.*$")
     ALIAS_RE = re.compile(r"(?m)(?:^|[\s\[,:{])[*&]\w|(?:^|[\s\[,:{])!\S|<<")
+    PREFIX_RE = re.compile(r"[ \t]*(?:- +|[\w-]+:[ \t]+)*")  # list dashes and nested keys before a value
+    QUOTED = r"\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'"
+    CLOSED_RE = re.compile(rf"(?:{QUOTED})\s*(?:#.*)?")
+    QUOTED_RE = re.compile(QUOTED)
+    BLOCK_TEXT_RE = re.compile(r"[|>][+-]?\d?[+-]?\s*(?:#.*)?")
     CONTINUATION = (" ", "\t", "-", "#", "]", "}")  # start of a line that belongs to the key above, or a comment
     YAML_MARKS = frozenset({"-", ">", "|", ">-", "|-", ">+", "|+"})
     LIST_KEYS = ("allowed-tools", "tools", "allowed_tools", "allowedTools", "disallowed-tools", "disallowedTools")
@@ -50,26 +55,36 @@ class FrontmatterGrants:
         if self.ODD_BREAK_RE.search(self.block):
             self.unreadable.add("unusual line break character")
         parts: dict[str, list[str]] = {}
-        key = ""
+        key, is_text = "", False
         for line in self.block.split("\n"):
             if m := self.KEY_RE.match(line):
-                key = m.group(1)
-                parts.setdefault(key, []).append(m.group(2))  # a repeated key keeps every value
-                self._check_opening(line, m.group(2).strip())
+                key, value = m.group(1), m.group(2).strip()
+                is_text = bool(self.BLOCK_TEXT_RE.fullmatch(value))
+                if key in parts:  # parsers disagree: first, last or an error
+                    self.unreadable.add(f"repeated key {key}")
+                parts.setdefault(key, []).append(m.group(2))
+                self._check_closed(line, value)
             elif not line.strip() or (line.startswith("#") and not key):
                 continue
             elif line.startswith(self.CONTINUATION) and key:
                 parts[key].append(line)
+                if not (is_text and line[0] in " \t"):
+                    self._check_closed(line, line[self.PREFIX_RE.match(line).end() :])  # type: ignore[union-attr]
             else:
                 self.unreadable.add(line.strip())
         self._raw = {k: "\n".join(v) for k, v in parts.items()}
 
-    def _check_opening(self, line: str, value: str) -> None:
-        """A quote or bracket left open can turn the keys below it into text."""
-        quote = value[:1]
-        if (quote in ("'", '"') and (len(value) == 1 or value.count(quote) % 2)) or (
-            quote in ("[", "{") and value.count(quote) != value.count({"[": "]", "{": "}"}[quote])
-        ):
+    def _check_closed(self, line: str, value: str) -> None:
+        """A quote or bracket left open on its line can turn the keys below it into text."""
+        if value[:1] in ("'", '"'):
+            closed = bool(self.CLOSED_RE.fullmatch(value))
+        elif value[:1] in ("[", "{"):
+            bare = self.QUOTED_RE.sub("", value)
+            closed = bare.count("[") == bare.count("]") and bare.count("{") == bare.count("}")
+            closed = closed and not set("'\"") & set(bare)
+        else:
+            return
+        if not closed:
             self.unreadable.add(line.strip())
 
     def _check_judged_values(self) -> None:

@@ -274,6 +274,13 @@ def _frontmatter(*lines):
         (["disallowedTools: Bash"], ["disallowedTools:", "  note: Bash"], "cannot be checked"),
         (["permissionMode: plan"], ["permissionMode: default"], "permissionMode loosened"),
         (["tools: Read"], ["tools: Read", "memory: project"], "memory added"),
+        (
+            ["d: a", "disable-model-invocation: true"],
+            ["d:", '  "a', "disable-model-invocation: true", '  "'],
+            "checked",
+        ),
+        (["d: a", "disable-model-invocation: true"], ['d: "a\\"', "disable-model-invocation: true", 'b: "'], "checked"),
+        (["disallowedTools: Bash"], ["disallowedTools: Bash", "disallowedTools: Read"], "cannot be checked"),
         (["mcpServers:", "  - a"], ["mcpServers:", "  - a", "  - b"], "inline mcpServers changed"),
     ],
 )
@@ -328,6 +335,8 @@ def test_guard_blocks_a_frontmatter_without_a_clean_end(linter_module, new):
         ("Read.\n", "- Diff: !`gh pr diff`\n", True),
         ("- Diff: !`git diff`\n", "- Diff: !`git diff`\n- !`rm x`\n", True),
         ("```!\ngit diff\n```\n", "```!\nrm x\n```\n", True),
+        ("```!\necho `a`\n```\n", "```!\necho `a`; rm x\n```\n", True),
+        ("Read.\n", "Then ```!\nrm x\n", True),
         ("- Diff: !`git diff`\n", "- Changes: !`git diff`\n", False),
     ],
 )
@@ -361,6 +370,15 @@ def test_guard_blocks_an_edit_it_cannot_replay(linter_module, tmp_path, name):
         assert reason and "cannot verify" in reason
 
 
+def test_guard_blocks_an_edit_of_a_workflow_it_cannot_replay(linter_module, tmp_path):
+    target = tmp_path / ".github/workflows/a.yml"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"on: push\r\njobs: x\r\n")
+    call = {"file_path": str(target), "old_string": "on: push\njobs", "new_string": "on: pull_request_target\njobs"}
+    data = {"tool_name": "Edit", "cwd": str(tmp_path), "tool_input": call}
+    assert linter_module._guard_checker().guard_check(data)
+
+
 def test_guard_blocks_an_oversized_guarded_write(linter_module, tmp_path, monkeypatch):
     """Red on base: a huge first write made the file unreadable, so the next one was not judged."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
@@ -368,6 +386,16 @@ def test_guard_blocks_an_oversized_guarded_write(linter_module, tmp_path, monkey
     call = {"file_path": str(tmp_path / "cfg/agents/a.md"), "content": "x" * 1_000_001}
     assert guard.guard_check({"tool_name": "Write", "cwd": str(tmp_path), "tool_input": call})
     assert guard.guard_check({"tool_name": "Bash", "tool_input": {"command": f"echo x > {tmp_path}/cfg/agents/a.md"}})
+    for command, cwd in (
+        (f"cd {tmp_path}/cfg && echo x > agents/a.md", tmp_path),
+        (f"cd {tmp_path}/cfg/agents; echo x > a.md", tmp_path),
+        ('echo x > "$CLAUDE_CONFIG_DIR/agents/a.md"', tmp_path),
+        ("echo x > a.md", tmp_path / "cfg/agents"),
+        ("echo x > agents/a.md", tmp_path / "cfg"),
+    ):
+        assert guard.guard_check({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}), command
+    harmless = {"command": f"echo x > {tmp_path}/cfg/projects/notes.txt"}
+    assert guard.guard_check({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": harmless}) is None
     call["file_path"] = str(tmp_path / "data.txt")
     assert guard.guard_check({"tool_name": "Write", "cwd": str(tmp_path), "tool_input": call}) is None
 

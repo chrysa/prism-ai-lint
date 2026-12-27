@@ -25,7 +25,7 @@ from prism_ai_lint.rules_parse_error import RulesParseError
 GUARD_MARKER = "--guard"
 MAX_GUARDED_BYTES = 1_000_000  # larger (or non-regular) targets are not read: guarded ones are blocked
 _UNKNOWN = object()  # a file whose text after a patch section cannot be rebuilt
-SHELL_INJECTION = re.compile(r"!`[^`\n]*`?|(?m:^[ \t]*```!)[^`]*")  # commands a skill runs when it is loaded
+SHELL_INJECTION = re.compile(r"(?s:```!.*?(?:```|\Z))|!`[^`\n]*`?")  # commands a skill runs when it is loaded
 GUARD_DEADLINE = 20  # seconds; below the 30 s hook timeout, after which Codex and Claude Code let the call through
 PATCH_PROGRAM = re.compile(r"\b(apply_?patch|apply-patch|codex-run-as-apply-patch)\b", re.I)
 # Only a quoted heredoc delimiter: with <<EOF the shell would expand $(...) and backticks in the body.
@@ -421,26 +421,22 @@ class GuardChecker:
         if not readable:
             if self._guarded(path, cwd):
                 return f"guard: cannot verify {path} (not a regular file, or above {MAX_GUARDED_BYTES} bytes)"
-            inserted = "\n".join(
-                str(x)
-                for x in [
-                    ti.get("content"),
-                    ti.get("new_string"),
-                    *[e.get("new_string") for e in ti.get("edits") or []],
-                ]
-                if x
-            )
-            return self._attribution_reason("", inserted)
+            return self._attribution_reason("", self._inserted_text(ti))
         if tool == "NotebookEdit":
             return None
         return self._edit_reason(path, cwd, old, self._edited_content(tool, ti, old), ti)
+
+    @staticmethod
+    def _inserted_text(ti: dict) -> str:
+        texts = [ti.get("content"), ti.get("new_string"), *[e.get("new_string") for e in ti.get("edits") or []]]
+        return "\n".join(str(x) for x in texts if x)
 
     def _edit_reason(self, path: Path, cwd: Path, old: str, new: str | None, ti: dict) -> str | None:
         if (new is None or len(new) > MAX_GUARDED_BYTES) and self._guarded(path, cwd):
             why = f"above {MAX_GUARDED_BYTES} characters" if new else "old_string is not in the file as written"
             return f"guard: cannot verify the change to {path} ({why})"
         if new is None:  # not a guarded file: the edit tool itself refuses a text it cannot find
-            return self._attribution_reason("", json.dumps(ti, ensure_ascii=False))
+            return self._attribution_reason("", self._inserted_text(ti))
         return self._content_reason(path, cwd, old, new)
 
     @staticmethod
@@ -482,6 +478,7 @@ class GuardChecker:
             or self._validator_for(c) is not None
             or validator.is_critical(c)
             or self._has_judged_frontmatter(c)
+            or self._is_workflow(c)
             for c in self._candidates(path)
         )
 
@@ -648,10 +645,7 @@ class GuardChecker:
             return self._patch_reason({"command": m.group("body")}, cwd or Path(os.getcwd()))
         if self._mcp_cli_change(cmd):
             return "guard: adding or removing MCP servers is left to the human (codex mcp / claude mcp)"
-        names_config = CONFIG_HINT.search(cmd) or any(
-            folder in cmd.casefold() for folder in self._frontmatter_folders()
-        )
-        if names_config and BASH_WRITE_HINT.search(cmd):
+        if (CONFIG_HINT.search(cmd) or self._reaches_user_config(cmd, cwd)) and BASH_WRITE_HINT.search(cmd):
             return (
                 "guard: agent configuration files may only be changed with Edit/Write "
                 "(so the change can be inspected), or by running prism-ai-lint.py"
@@ -922,9 +916,9 @@ class GuardChecker:
         return self.settings_violations({"hooks": old.get("hooks")}, {"hooks": new.get("hooks")})
 
     def _text_file_violations(self, path: Path, old: str, new: str) -> list[str]:
-        name, where = path.name.casefold(), path.as_posix().casefold()
+        name = path.name.casefold()
         violations: list[str] = []
-        if name.endswith((".yml", ".yaml")) and "/.github/workflows/" in where and "claude-code" in new:
+        if self._is_workflow(path) and "claude-code" in new:
             violations = self._workflow_violations(old, new)
         elif name in (".prism-ai-lint.toml", ".ai-lint.toml", ".claude-lint.toml", ".agent-lint.toml"):
             violations = self.lint_toml_violations(old, new)
@@ -939,6 +933,27 @@ class GuardChecker:
         user = [self.config_dir() / kind for kind in kinds]
         folders = {f"{p.as_posix()}/" for folder in user for p in self._candidates(folder)}
         return ["/.agents/skills/", *(f"/.claude/{kind}/" for kind in kinds), *sorted(f.casefold() for f in folders)]
+
+    def _reaches_user_config(self, cmd: str, cwd: Path | None) -> bool:
+        """True when a command names the user config folder (as configured, resolved, from `~` or by its variable),
+        one of its skills, agents or commands folders, or runs from there."""
+        homes = {p.as_posix().casefold() for p in self._candidates(self.config_dir())}
+        here = {f"{p.as_posix().casefold()}/" for p in self._candidates(cwd)} if cwd else set()
+        kinds = "(?:/(?:skills|agents|commands))"
+        if any(re.match(rf"{re.escape(h)}(?:{kinds}/|/$)", c) for h in homes for c in here):
+            return True
+        user = Path.home().as_posix().casefold()
+        names = homes | {
+            f"{t}{h.removeprefix(user)}" for h in homes if h.startswith(f"{user}/") for t in ("~", "$home")
+        }
+        text = cmd.casefold().replace("${home}", "$home").replace("\\", "/")
+        named = "|".join(map(re.escape, sorted(names)))
+        return "claude_config_dir" in text or bool(re.search(rf"(?:{named})(?:{kinds}\b|/?(?=[\s;&|'\")]|$))", text))
+
+    @staticmethod
+    def _is_workflow(path: Path) -> bool:
+        where = path.as_posix().casefold()
+        return where.endswith((".yml", ".yaml")) and "/.github/workflows/" in where
 
     def _has_judged_frontmatter(self, path: Path) -> bool:
         where = path.as_posix().casefold()
