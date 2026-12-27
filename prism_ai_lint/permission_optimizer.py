@@ -11,6 +11,7 @@ from prism_ai_lint._reference import PERMISSION_MODES, READONLY_BUILTINS
 from prism_ai_lint._runtime import dedupe, log
 from prism_ai_lint.permission_rule import RTK_PREFIX, PermissionRule
 from prism_ai_lint.report import Report
+from prism_ai_lint.rule_index import RuleIndex
 from prism_ai_lint.rule_repairer import RuleRepairer
 
 KEYS = ("allow", "ask", "deny")
@@ -193,13 +194,16 @@ class PermissionOptimizer:
 
     def _drop_denied(self) -> None:
         allow, ask, deny = (self.lists[k] for k in KEYS)
-        for r in list(allow):
-            if by := next((d for d in deny if d == r or PermissionRule.covers(d, r)), None):
+        denied, asked, kept = RuleIndex(deny), RuleIndex(ask), []
+        for r in allow:
+            if by := denied.first_cover(r, or_equal=True):
                 msg = f"allow: {r!r} can never apply (denied by {by!r}; removed)"
                 self._add("warn", "PERM_DEAD_ALLOW", msg, True)
-                allow.remove(r)
-            elif by := next((a for a in ask if PermissionRule.covers(a, r)), None):
+                continue
+            kept.append(r)
+            if by := asked.first_cover(r):
                 self._add("info", "PERM_ASK_SHADOW", f"allow: {r!r} still prompts because of ask {by!r}")
+        allow[:] = kept
 
     @staticmethod
     def _some(items: list[str], shown: int) -> str:
@@ -209,13 +213,13 @@ class PermissionOptimizer:
     def _covered(rules: list[str]) -> dict[str, str]:
         """{rule: the kept rule that covers it}. Two equivalent rules cover each other ("Bash(rm *)" and
         "Bash(rm:*)"): only a rule that stays may justify dropping another, and the first one stays."""
-        kept, by = list(rules), {}
+        kept, by = RuleIndex(rules), {}
         for b in reversed(rules):
             if b.split("(", 1)[-1].startswith("!"):
                 continue
-            if cover := next((a for a in kept if PermissionRule.covers(a, b)), None):
+            if cover := kept.first_cover(b):
                 by[b] = cover
-                kept.remove(b)
+                kept.discard(b)
         return by
 
     def _drop_shadowed(self) -> None:
@@ -228,7 +232,7 @@ class PermissionOptimizer:
             self._add("info", "PERM_SHADOWED", msg, True)
             for b in shadowed:
                 log(2, f"{key}: drop {b} (covered by {by[b]})", 2)
-            rules[:] = [r for r in rules if r not in shadowed]
+            rules[:] = [r for r in rules if r not in by]
 
     def _add_required_deny(self) -> None:
         deny = self.lists["deny"]
@@ -244,7 +248,8 @@ class PermissionOptimizer:
     def _add_rtk_twins(self) -> None:
         for key in ("deny", "ask"):
             rules = self.lists[key]
-            twins = [t for r in rules if (t := PermissionRule.rtk_twin(r, self.pol["rtk_exempt"])) and t not in rules]
+            known = set(rules)
+            twins = [t for r in rules if (t := PermissionRule.rtk_twin(r, self.pol["rtk_exempt"])) and t not in known]
             if twins:
                 self._add(
                     "warn", "PERM_RTK_TWIN", f"{key}: add rtk/non-rtk twins: {self._some(twins, TWINS_SHOWN)}", True
