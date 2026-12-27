@@ -27,7 +27,9 @@ GUARD_MARKER = "--guard"
 MAX_GUARDED_BYTES = 1_000_000  # larger (or non-regular) targets are not read: guarded ones are blocked
 _UNKNOWN = object()  # a file whose text after a patch section cannot be rebuilt
 # Runs one script file: naming the script is not a write to its folder.
-SCRIPT_RUN = re.compile(r"\s*(?:python[\d.]*|bash|sh|node)\s+[\"']?[^\s\"'`;&|<>()]+\.(?:py|sh|m?js)[\"']?(?=\s|$)")
+SCRIPT_RUN = re.compile(
+    r"\s*(?:python[\d.]*|bash|sh|node)\s+([\"']?)(?:~/|\$HOME/|\$\{HOME\}/)?[\w./@+,:%-]+\.(?:py|sh|m?js)\1(?=\s|$)"
+)
 SHELL_INJECTION = re.compile(r"(?s:```!.*?(?:```|\Z))|!`[^`\n]*`?")  # commands a skill runs when it is loaded
 GUARD_DEADLINE = 20  # seconds; below the 30 s hook timeout, after which Codex and Claude Code let the call through
 PATCH_PROGRAM = re.compile(r"\b(apply_?patch|apply-patch|codex-run-as-apply-patch)\b", re.I)
@@ -951,13 +953,11 @@ class GuardChecker:
         names = homes | {
             f"{t}{h.removeprefix(user)}" for h in homes if h.startswith(f"{user}/") for t in ("~", "$home")
         }
-        text = SCRIPT_RUN.sub("", cmd, count=1) if SCRIPT_RUN.match(cmd) else cmd
-        text = text.casefold().replace("${home}", "$home").replace("\\", "/")
-        text = re.sub(r"/(?:\./|/)+", "/", text)
-        if any(
-            target in text.replace("$home/", f"{user}/").replace("~/", f"{user}/") for target in self._links.targets
-        ):
+        rest = cmd[run.end() :] if (run := SCRIPT_RUN.match(cmd)) else cmd
+        if self._links.named_in(rest, cwd or Path(os.getcwd())):
             return True
+        text = rest.casefold().replace("${home}", "$home").replace("\\", "/")
+        text = re.sub(r"/(?:\./|/)+", "/", text)
         named = "|".join(map(re.escape, sorted(names)))
         inside = any(c.startswith(f"{h}/") for h in homes for c in here)
         if ".." in text and (inside or re.search(rf"(?:{named})\b", text)):
