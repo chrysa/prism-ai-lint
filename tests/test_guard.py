@@ -352,9 +352,9 @@ def test_guard_sees_each_injected_command(linter_module, old, new, blocked):
 
 @pytest.mark.parametrize("body", ["\n" * 400_000, "k: v\n" + "-\n" * 400_000, "`!" * 400_000])
 def test_guard_frontmatter_time_is_linear(linter_module, body):
-    start = time.monotonic()
+    start = time.process_time()
     linter_module._guard_checker().frontmatter_violations("", "---\n" + body + "\n---\n" + body)
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10
 
 
 @pytest.mark.parametrize("name", ["SKILL.md", "settings.json"])

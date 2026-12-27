@@ -74,6 +74,41 @@ def test_an_allow_rule_never_loses_its_specifier(rule):
     assert _repair(rule, key="deny")[0] == rule.split("(")[0]
 
 
+@pytest.mark.parametrize(
+    ("rule", "working"),
+    [
+        ("Write(src/**)", "Edit(src/**)"),
+        ("Bash(git:* log)", "Bash(git * log)"),
+        ("Bash(command:npm test)", "Bash(npm test)"),
+        ("WebFetch(https://a.b/c)", "WebFetch(domain:a.b)"),
+        ("Read(/etc/hosts)", "Read(//etc/hosts)"),
+        ("MultiEdit", "Edit"),
+        ("LS", "Read"),
+        ("Bash: npm test", "Bash(npm test)"),
+        ("bash(ls", "Bash(ls)"),
+        ("write: file_path:/etc/x", "Edit(//etc/x)"),
+    ],
+)
+def test_an_ignored_allow_rule_is_never_made_to_work(rule, working):
+    """Red on base: --fix wrote the working form, a grant that did not exist before."""
+    rep = Report()
+    assert RuleRepairer("allow", "project", Path("settings.json"), rep).repair(rule) == rule
+    assert rep.findings and not any(f.fixable for f in rep.findings)
+    assert f"{working!r} would grant it" in rep.findings[-1].message
+    assert _repair(rule, key="deny")[0] == working
+    assert _repair(rule, key="ask")[0] == working
+
+
+def test_allow_rewrites_that_change_no_grant_are_kept():
+    assert _repair("Task(rev)", key="allow") == ("Agent(rev)", ["PERM_LEGACY_TOOL"])
+    assert _repair("Bash(git:*)", key="allow", style="space") == ("Bash(git *)", ["PERM_STYLE"])
+
+
+def test_one_ignored_allow_rule_does_not_affect_the_next():
+    repairer = RuleRepairer("allow", "project", Path("settings.json"), Report())
+    assert [repairer.repair(r) for r in ("LS", "Task", "Edit(src/**)")] == ["LS", "Agent", "Edit(src/**)"]
+
+
 def test_long_blank_runs_stay_linear():
     start = time.monotonic()
     out, _ = _repair("Bash(a:*b" + " " * 200_000 + "x)")

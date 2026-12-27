@@ -4,6 +4,17 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-057 · A grant that Claude Code ignores is reported, never made to work
+`Write(src/**)`, `Bash(git:* log)`, `LS` or `Bash(rtk x)` for a command rtk does not rewrite grant nothing in `allow`.
+`--fix` used to write their working form, which is a new grant. It now reports that form and leaves the rule. `deny` and
+`ask` rules are still repaired, since that only tightens. Two `allow` rewrites stay because they change no grant:
+`Task` → `Agent` (a documented alias) and the `rule_style` of a trailing wildcard. The same holds for frontmatter:
+a misspelt `allowed_tools` or a looser `permission-mode`, and a block off line 1, a `skill.md` or a flat skill file that
+carries a grant, hooks or MCP servers, are reported and left. The `tools` field of a subagent is out
+of scope: it lists available tools, and each call still needs a permission. **Why:** D-001; nobody can tell a
+typo from a permission that was never meant to be live. **Reverse when:** the owner accepts each grant one by one, for
+example in the `-i` review.
+
 ## D-056 · The guard reads frontmatter in every YAML form, and blocks the forms it cannot read
 The guard compared `key: value` lines, so a YAML list under `allowed-tools`, a quoted key, a commented
 `permissionMode`, two rules recombined into a broader one, or a block that starts to work once `---` reaches line 1 went
