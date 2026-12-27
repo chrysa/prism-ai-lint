@@ -21,7 +21,6 @@ The guard compared `key: value` lines, so a YAML list under `allowed-tools`, a q
 through. `FrontmatterGrants` reads one rule as one token and lists what it cannot read. **Why:** a wrong "allow" in the
 guard defeats it (D-001). PyYAML stays optional (D-003), so there is no real parser to rely on. **Reverse when:** the
 standard library gains a YAML parser.
-||||||| parent of 603b1bb (fix: report ignored grants instead of making them work)
 
 ## D-055 · The code that can loosen or write has its own modules and a 90% coverage floor
 Permission rules (`PermissionRule`, `RuleRepairer`, `PermissionOptimizer`), the key scan (`ApiKeyScanner`), the write
