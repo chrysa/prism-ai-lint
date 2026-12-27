@@ -17,6 +17,7 @@ from prism_ai_lint.codex_layer import CodexLayer
 from prism_ai_lint.codex_patch import CodexPatch
 from prism_ai_lint.codex_rules import CodexRules
 from prism_ai_lint.content_validation import CriticalContentValidator
+from prism_ai_lint.frontmatter_grants import FrontmatterGrants
 from prism_ai_lint.patch_error import PatchError
 from prism_ai_lint.patch_op import PatchOp
 from prism_ai_lint.rules_parse_error import RulesParseError
@@ -24,6 +25,7 @@ from prism_ai_lint.rules_parse_error import RulesParseError
 GUARD_MARKER = "--guard"
 MAX_GUARDED_BYTES = 1_000_000  # larger (or non-regular) targets are not read: guarded ones are blocked
 _UNKNOWN = object()  # a file whose text after a patch section cannot be rebuilt
+SHELL_INJECTION = re.compile(r"!`[^`\n]*`?|(?m:^[ \t]*```!)[^`]*")  # commands a skill runs when it is loaded
 GUARD_DEADLINE = 20  # seconds; below the 30 s hook timeout, after which Codex and Claude Code let the call through
 PATCH_PROGRAM = re.compile(r"\b(apply_?patch|apply-patch|codex-run-as-apply-patch)\b", re.I)
 # Only a quoted heredoc delimiter: with <<EOF the shell would expand $(...) and backticks in the body.
@@ -121,8 +123,6 @@ class GuardChecker:
         *,
         covers: Callable[[str, str], bool],
         split_rule: Callable[[str], tuple[str, str | None] | None],
-        split_frontmatter: Callable[[str], tuple[dict[str, str] | None, int]],
-        frontmatter_block: Callable[[str], str],
         read_text: Callable[[Path], str | None],
         config_dir: Callable[[], Path],
         lenient_json: Callable[[str], tuple[Any, bool]],
@@ -132,8 +132,6 @@ class GuardChecker:
     ) -> None:
         self.covers = covers
         self.split_rule = split_rule
-        self.split_frontmatter = split_frontmatter
-        self.frontmatter_block = frontmatter_block
         self.read_text = read_text
         self.config_dir = config_dir
         self.lenient_json = lenient_json
@@ -295,39 +293,42 @@ class GuardChecker:
         return v
 
     def frontmatter_violations(self, old: str, new: str) -> list[str]:
-        mo, _ = self.split_frontmatter(old)
-        mn, _ = self.split_frontmatter(new)
-        mo, mn = mo or {}, mn or {}
-        v = []
-        tok = lambda s: {t for t in re.split(r"[\s,\[\]]+", s or "") if t}
-        for key in ("allowed-tools", "tools", "allowed_tools", "allowedTools"):
-            if tok(mn.get(key)) - tok(mo.get(key)):
-                v.append(f"{key} extended")  # noqa: PERF401
-        if mo.get("disable-model-invocation", "").lower() in ("true", "yes", "on", "1") and mn.get(
-            "disable-model-invocation", ""
-        ).lower() not in ("true", "yes", "on", "1"):
-            v.append("disable-model-invocation removed")
-        if set(tok(mo.get("disallowed-tools"))) - tok(mn.get("disallowed-tools")) or set(
-            tok(mo.get("disallowedTools"))
-        ) - tok(mn.get("disallowedTools")):
-            v.append("disallowed tools reduced")
-        v.extend(self._frontmatter_execution_violations(mo, mn, old, new))
+        before, after, none = FrontmatterGrants(old), FrontmatterGrants(new), FrontmatterGrants("")
+        v = self._frontmatter_loosened(before, after)
+        # Claude Code reads frontmatter from line 1 only: a block that moves there starts to grant, one that leaves
+        # it stops restricting.
+        if after.on_first_line and not before.on_first_line:
+            v += [x for x in self._frontmatter_loosened(none, after) if x not in v]
+        if before.on_first_line and not after.on_first_line:
+            v += [x for x in self._frontmatter_loosened(before, none) if x not in v]
+        if set(SHELL_INJECTION.findall(new)) - set(SHELL_INJECTION.findall(old)):
+            v.append("shell injection (!`cmd`) added")
         return v
 
-    def _frontmatter_execution_violations(self, mo: dict, mn: dict, old: str, new: str) -> list[str]:
-        v: list[str] = []
-        if ("hooks" in self.frontmatter_block(new)) and "hooks" not in self.frontmatter_block(old):
-            v.append("frontmatter hooks added")
-        if mn.get("permissionMode") in ("bypassPermissions", "auto", "acceptEdits") and mn.get(
-            "permissionMode"
-        ) != mo.get("permissionMode"):
+    @staticmethod
+    def _frontmatter_loosened(before: FrontmatterGrants, after: FrontmatterGrants) -> list[str]:
+        v = [
+            f"{key} extended"
+            for key in ("allowed-tools", "tools", "allowed_tools", "allowedTools")
+            if after.added_since(before, key)
+        ]
+        if before.kept("tools") and not after.kept("tools"):
+            v.append("tools removed (a subagent without it gets every tool)")
+        if before.is_on("disable-model-invocation") and not after.is_on("disable-model-invocation"):
+            v.append("disable-model-invocation removed")
+        if any(before.kept(key) - after.kept(key) for key in ("disallowed-tools", "disallowedTools")):
+            v.append("disallowed tools reduced")
+        mode = before.kept("permissionMode")
+        if after.loose_mode() - before.loose_mode() or (
+            mode & {"plan", "dontAsk"} and mode != after.kept("permissionMode")
+        ):
             v.append("permissionMode loosened")
-        if (
-            mn.get("mcpServers") or "mcpServers" in self.frontmatter_block(new)
-        ) and "mcpServers" not in self.frontmatter_block(old):
-            v.append("inline mcpServers added")
-        if re.search(r"(?m)^\s*!`|^```!", new) and not re.search(r"(?m)^\s*!`|^```!", old):
-            v.append("shell injection (!`cmd`) added")
+        # memory adds Read, Write and Edit to the tools of a subagent
+        for key, label in (("hooks", "frontmatter hooks"), ("mcpServers", "inline mcpServers"), ("memory", "memory")):
+            if after.raw(key) not in ("", before.raw(key)):
+                v.append(f"{label} {'changed' if before.raw(key) else 'added'}")
+        if (after.unreadable or before.unreadable) and after.block != before.block:
+            v.append("frontmatter in a form that cannot be checked (write plain `key: value` lines between two `---`)")
         return v
 
     def lint_toml_violations(self, old: str, new: str) -> list[str]:
@@ -432,7 +433,14 @@ class GuardChecker:
             return self._attribution_reason("", inserted)
         if tool == "NotebookEdit":
             return None
-        new = self._edited_content(tool, ti, old)
+        return self._edit_reason(path, cwd, old, self._edited_content(tool, ti, old), ti)
+
+    def _edit_reason(self, path: Path, cwd: Path, old: str, new: str | None, ti: dict) -> str | None:
+        if (new is None or len(new) > MAX_GUARDED_BYTES) and self._guarded(path, cwd):
+            why = f"above {MAX_GUARDED_BYTES} characters" if new else "old_string is not in the file as written"
+            return f"guard: cannot verify the change to {path} ({why})"
+        if new is None:  # not a guarded file: the edit tool itself refuses a text it cannot find
+            return self._attribution_reason("", json.dumps(ti, ensure_ascii=False))
         return self._content_reason(path, cwd, old, new)
 
     @staticmethod
@@ -470,7 +478,10 @@ class GuardChecker:
         """Files whose new text must be known exactly before the change is judged."""
         validator = CriticalContentValidator([cwd])
         return any(
-            CONFIG_HINT.search(str(c)) or self._validator_for(c) is not None or validator.is_critical(c)
+            CONFIG_HINT.search(str(c))
+            or self._validator_for(c) is not None
+            or validator.is_critical(c)
+            or self._has_judged_frontmatter(c)
             for c in self._candidates(path)
         )
 
@@ -637,24 +648,28 @@ class GuardChecker:
             return self._patch_reason({"command": m.group("body")}, cwd or Path(os.getcwd()))
         if self._mcp_cli_change(cmd):
             return "guard: adding or removing MCP servers is left to the human (codex mcp / claude mcp)"
-        if CONFIG_HINT.search(cmd) and BASH_WRITE_HINT.search(cmd):
+        names_config = CONFIG_HINT.search(cmd) or any(
+            folder in cmd.casefold() for folder in self._frontmatter_folders()
+        )
+        if names_config and BASH_WRITE_HINT.search(cmd):
             return (
                 "guard: agent configuration files may only be changed with Edit/Write "
                 "(so the change can be inspected), or by running prism-ai-lint.py"
             )
         return self._attribution_reason("", cmd)
 
-    def _edited_content(self, tool: str, ti: dict, old: str) -> str:
+    @staticmethod
+    def _edited_content(tool: str, ti: dict, old: str) -> str | None:
+        """The text after the edit, or None when an old_string is not found: the edit tool may match it more
+        loosely (line endings, quotes), so its result is unknown here."""
         if tool == "Write":
-            new = str(ti.get("content", ""))
-        elif tool == "Edit":
-            a, b = str(ti.get("old_string", "")), str(ti.get("new_string", ""))
-            new = old.replace(a, b) if ti.get("replace_all") else old.replace(a, b, 1)
-        elif tool == "MultiEdit":
-            new = old
-            for e in ti.get("edits") or []:
-                a, b = str(e.get("old_string", "")), str(e.get("new_string", ""))
-                new = new.replace(a, b) if e.get("replace_all") else new.replace(a, b, 1)
+            return str(ti.get("content", ""))
+        new = old
+        for e in [ti] if tool == "Edit" else ti.get("edits") or []:
+            a, b = str(e.get("old_string", "")), str(e.get("new_string", ""))
+            if a not in new:
+                return None
+            new = new.replace(a, b) if e.get("replace_all") else new.replace(a, b, 1)
         return new
 
     @staticmethod
@@ -907,17 +922,27 @@ class GuardChecker:
         return self.settings_violations({"hooks": old.get("hooks")}, {"hooks": new.get("hooks")})
 
     def _text_file_violations(self, path: Path, old: str, new: str) -> list[str]:
-        name, where = path.name.casefold(), str(path).casefold()
+        name, where = path.name.casefold(), path.as_posix().casefold()
         violations: list[str] = []
         if name.endswith((".yml", ".yaml")) and "/.github/workflows/" in where and "claude-code" in new:
             violations = self._workflow_violations(old, new)
         elif name in (".prism-ai-lint.toml", ".ai-lint.toml", ".claude-lint.toml", ".agent-lint.toml"):
             violations = self.lint_toml_violations(old, new)
-        elif name.endswith(".md") and any(
-            part in where for part in ("/.claude/skills/", "/.claude/agents/", "/.claude/commands/", "/.agents/skills/")
-        ):
+        elif self._has_judged_frontmatter(path):
             violations = self.frontmatter_violations(old, new)
         return violations
+
+    def _frontmatter_folders(self) -> list[str]:
+        """Folders whose Markdown frontmatter Claude Code or Codex obeys. The user folder may not be `~/.claude`,
+        and it may be reached through symlinks: it is listed as configured and as resolved."""
+        kinds = ("skills", "agents", "commands")
+        user = [self.config_dir() / kind for kind in kinds]
+        folders = {f"{p.as_posix()}/" for folder in user for p in self._candidates(folder)}
+        return ["/.agents/skills/", *(f"/.claude/{kind}/" for kind in kinds), *sorted(f.casefold() for f in folders)]
+
+    def _has_judged_frontmatter(self, path: Path) -> bool:
+        where = path.as_posix().casefold()
+        return where.endswith(".md") and any(folder in where for folder in self._frontmatter_folders())
 
     def _workflow_violations(self, old: str, new: str) -> list[str]:
         risky = [

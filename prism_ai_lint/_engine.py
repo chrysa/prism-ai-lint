@@ -68,7 +68,6 @@ if not __package__:
 import tomllib
 
 from prism_ai_lint._markup import (
-    frontmatter_block,
     frontmatter_of,
     import_targets,
     move_to_metadata,
@@ -6668,8 +6667,6 @@ def _guard_checker() -> GuardChecker:
     return GuardChecker(
         covers=covers,
         split_rule=split_rule,
-        split_frontmatter=split_frontmatter,
-        frontmatter_block=frontmatter_block,
         read_text=read_text,
         config_dir=config_dir,
         lenient_json=lenient_json,

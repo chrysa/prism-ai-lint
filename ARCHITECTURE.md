@@ -75,6 +75,7 @@ section banners:
 | `prism_ai_lint/codex_messages.py` | Data only: Codex / `--align` hints and brief rows merged into `HINTS`, `BRIEF_FR`, `BRIEF_EN`. |
 | `prism_ai_lint/agent_converter.py` | `AgentConverter` and per-tool adapters (`ClaudeAdapter`, `CodexAdapter`, `AgentsAdapter`) for lossless agent-config conversion (Claude ↔ Codex ↔ AGENTS). |
 | `prism_ai_lint/guard_checker.py` | `GuardChecker` extracts guard logic from engine: PreToolUse checks for loosening config, removed deny rules, attribution, critical content. |
+| `prism_ai_lint/frontmatter_grants.py` | `FrontmatterGrants`: what the frontmatter of a skill, command or subagent switches on, in every YAML form (lists, folded, quoted, repeated keys); a form it cannot read is listed, and the guard blocks it. |
 | `prism_ai_lint/tui_app.py` | `TuiApp` (interactive terminal review) and `TuiServices` provide structured feedback, section selection, critical-diff approval, conversion flows and readiness signals. |
 | `prism_ai_lint/plugin_registry.py` | `CheckContext`, `PluginAPI`, `PluginRegistry` for user-defined checks via plugins. |
 | `prism_ai_lint/usage_analyzer.py`, `usage_totals.py`, `usage_report.py` | `--usage`: measured token use from local session transcripts (D-050). |

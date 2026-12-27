@@ -4,6 +4,13 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-056 · The guard reads frontmatter in every YAML form, and blocks the forms it cannot read
+The guard compared `key: value` lines, so a YAML list under `allowed-tools`, a quoted key, a commented
+`permissionMode`, two rules recombined into a broader one, or a block that starts to work once `---` reaches line 1 went
+through. `FrontmatterGrants` reads one rule as one token and lists what it cannot read. **Why:** a wrong "allow" in the
+guard defeats it (D-001). PyYAML stays optional (D-003), so there is no real parser to rely on. **Reverse when:** the
+standard library gains a YAML parser.
+
 ## D-055 · The code that can loosen or write has its own modules and a 90% coverage floor
 Permission rules (`PermissionRule`, `RuleRepairer`, `PermissionOptimizer`), the key scan (`ApiKeyScanner`), the write
 scope (`WriteScope`) and the apply step (`FixApplier`) left `_engine.py`; the engine keeps the old function names as
