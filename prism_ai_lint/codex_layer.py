@@ -37,7 +37,7 @@ class CodexLayer:
             return None
         try:
             return tomllib.loads(raw)
-        except tomllib.TOMLDecodeError as e:
+        except (tomllib.TOMLDecodeError, RecursionError) as e:
             rep.add("error", "CODEX_TOML_INVALID", path, f"invalid TOML, Codex cannot load this file: {e}")
             return None
 
@@ -48,7 +48,7 @@ class CodexLayer:
             return None
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "CODEX_HOOK_SHAPE", path, f"invalid JSON, no hook in this file runs: {e}")
             return None
         if not isinstance(data, dict):
@@ -64,7 +64,7 @@ class CodexLayer:
             return out
         for event, groups in hooks.items():
             for group in groups if isinstance(groups, list) else []:
-                for handler in (group.get("hooks") or []) if isinstance(group, dict) else []:
-                    if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                        out.append((event, handler["command"]))  # noqa: PERF401
+                handlers = (group.get("hooks") or []) if isinstance(group, dict) else []
+                commands = [h.get("command") for h in handlers if isinstance(h, dict)]
+                out.extend((event, command) for command in commands if isinstance(command, str))
         return out

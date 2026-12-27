@@ -10,12 +10,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from prism_ai_lint._markup import shorten_description
 from prism_ai_lint._reference import safe_model
 from prism_ai_lint.content_validation import CriticalContentValidator
-from prism_ai_lint.report import Report
+from prism_ai_lint.report import Finding, Report
 from prism_ai_lint.restore_log import RestoreLog
 from prism_ai_lint.terminal_view import Tty
 from prism_ai_lint.tui_services import TuiServices
@@ -31,7 +32,8 @@ class TuiApp:
     def __init__(self, services: TuiServices, full_yes: bool = False) -> None:
         self.services = services
         self.full_yes = full_yes
-        self.debug_log = None
+        self.allow_deletions = False  # --allow-deletions: without a terminal, --full-yes keeps every file otherwise
+        self.debug_log: Callable[[str], None] | None = None
         self.t = Tty(services.home_path)
         self.position: int = 0
         self.chosen: list[str] = []
@@ -238,7 +240,7 @@ class TuiApp:
         self._description_inventory()
         self.agent_models = self.services.readonly_mechanical_agents(list(self.roots))
         self.udata = self.services.load_json_file(self.cfg / "settings.json")
-        self.misc = []
+        self.misc: list[str | Finding] = []
         if self._is_heavy_default(str(self.udata.get("model", ""))):
             self.misc.append("model")
         self.misc += [f for f in rep.findings if f.code == "GENERATE_USER_MCP"]
@@ -347,8 +349,16 @@ class TuiApp:
             self._count("doublons retirés")
             print(f"  {self.t.grn}Removed{self.t.r} {self.t.short(str(path), self.t.width - 12)}")
 
+    def _deletions_allowed(self) -> bool:
+        """An unattended --full-yes (CI, cron) removes files only when the run asked for it explicitly."""
+        return self.allow_deletions or sys.stdin.isatty()
+
     def _duplicate_answer(self, members: list[dict], remove: list[int]) -> str:
         if self.full_yes:
+            if remove and not self._deletions_allowed():
+                print("  Kept: no terminal, so --full-yes removes files only with --allow-deletions.")
+                self._count(SKIPPED_ACTIONS)
+                return "g"
             # Apply only a non-empty safe recommendation; otherwise keep the group.
             return "" if remove else "g"
         default = "appliquer le conseil" if remove else "tout garder"
@@ -591,7 +601,7 @@ class TuiApp:
                 self._count(SKIPPED_ACTIONS)
                 continue
             try:
-                self._write_text(path, self.services.set_frontmatter(text, {"model": model}))
+                self._write_text(path, self.services.set_frontmatter(text, {"model": model}), old=text)
             except OSError as error:
                 self._failure(error)
                 continue
@@ -621,7 +631,7 @@ class TuiApp:
                 self.services.set_frontmatter(new, {"full_description": desc}), ["full_description"]
             )
             try:
-                self._write_text(sk, new)
+                self._write_text(sk, new, old=text)
             except OSError as e:
                 self._failure(e)
                 return True
@@ -630,7 +640,12 @@ class TuiApp:
             self._count(SKIPPED_ACTIONS)
         return True
 
-    def _write_text(self, path: Path, new: str) -> None:
+    def _write_text(self, path: Path, new: str, old: str | None = None) -> None:
+        """Back up then write path. With old given, refuse (OSError) when the file no longer holds
+        the text the proposal was computed from: a concurrent edit is never overwritten (F-017)."""
+        self.services.ensure_in_scope(path)
+        if old is not None and (self.services.read_text(path) or "") != old:
+            raise OSError(f"{path} changed since it was read; review it again")
         saved = self.services.backup([path])
         snapshot = saved / str(path.resolve()).lstrip("/")
         self.restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(path))}")
@@ -639,7 +654,7 @@ class TuiApp:
     def _review_misc(self) -> None:
         self._section_rule("MODÈLE ET MCP")
         for item in self.misc:
-            if item == "model":
+            if isinstance(item, str):
                 self._review_model()
             else:
                 self._review_mcp(item.message)
@@ -663,8 +678,17 @@ class TuiApp:
         ):
             self._count(SKIPPED_ACTIONS)
             return
+        # Re-read: an earlier step of this review (e.g. a local marketplace) may have changed the file.
+        settings = self.cfg / "settings.json"
+        raw = self.services.read_text(settings) or ""
+        self.udata = self.services.load_json_file(settings)
         self.udata["model"] = preferred
-        self._write_text(self.cfg / "settings.json", self.services.dump_json(self.udata))
+        try:
+            self._write_text(settings, self.services.dump_json(self.udata), old=raw)
+        except OSError as error:
+            print(f"  ! {error}")
+            self._count(SKIPPED_ACTIONS)
+            return
         self._count("modèle changé")
 
     def _review_mcp(self, message: str) -> None:

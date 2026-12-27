@@ -70,7 +70,7 @@ class SurfacesChecker:
             return
         try:
             cfg = json.loads(LINE_COMMENT_RE.sub("", text))
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if not isinstance(cfg, dict):
             return
@@ -90,7 +90,7 @@ class SurfacesChecker:
             return
         try:
             cfg = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
+        except (tomllib.TOMLDecodeError, RecursionError):
             return
         projects = cfg.get("projects")
         for key, value in projects.items() if isinstance(projects, dict) else ():
@@ -109,7 +109,7 @@ class SurfacesChecker:
             return
         try:
             pkg = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         for section in ("dependencies", "devDependencies", "optionalDependencies"):
             deps = pkg.get(section) if isinstance(pkg, dict) else None

@@ -24,7 +24,13 @@ If a change *could* loosen, it is **reported as a finding and left for the human
 - Repair syntax: JSON comments / trailing commas / BOM, strict-JSON re-emit, `$schema`.
 - Migrate deprecated keys to their current form (e.g. `includeCoAuthoredBy` → attribution off).
 - Rename legacy tool names to canonical ones (`Task` → `Agent`).
-- Rewrite path rules attached to tools that never consult them onto the right tool.
+- Rewrite a `deny` or `ask` rule that Claude Code ignores into the form that works (path rules on the wrong tool,
+  `:*` in the middle, primary-field parameters, URLs, single-slash absolute paths, loose syntax, removed tools).
+  The same `allow` rule is reported with its working form and left as is: it grants nothing today (D-057).
+- Rename misspelt frontmatter keys, move a frontmatter to line 1, rename `skill.md` or a flat skill file, unless that
+  would switch on `allowed-tools`, hooks, MCP servers or a mode that skips prompts: then report only (D-057).
+- Drop a rule that a broader kept rule of the same list covers. An `allow` rule whose specifier is invalid is reported
+  and left as is: the bare tool would allow every use.
 - Add **deny** entries required by policy (`required_deny`), and rtk twin **deny** rules.
 - Convert hooks to exec form / anchor relative paths, add `type: command`.
 - Add attribution-off, disable-bypass and other **tightening** defaults on scaffold.
@@ -57,6 +63,11 @@ If a change *could* loosen, it is **reported as a finding and left for the human
   hook when settings reference a missing one, and a secrets `.gitignore` block. Writes are
   confined to the scanned repo or the user config dir — never an arbitrary absolute path.
 
+Every `--fix` write, move and chmod goes through the scope gate (D-051): a target that resolves, symlinks
+followed, outside the scanned repositories, the Claude Code config dir and the Codex home is refused, and a file
+that changed since the scan is left untouched. Both are reported as `WRITE_FAILED`. The `-i` review and its
+proposals check the same roots before writing.
+
 Generation is proposal-only until `--fix` / `-i` applies it; existing files are never
 overwritten (`gen_new_file` skips if the target exists).
 
@@ -66,6 +77,16 @@ A PreToolUse hook that **blocks** (exit 2 + reason) any Edit/Write/Bash that wou
 
 - loosen settings / `.mcp.json` / plugin / marketplace / hooks / workflow files
   (`settings_violations`, `mcp_violations`, workflow risk patterns);
+- loosen the frontmatter of a skill, command or subagent (project folder, the user folder wherever
+  `CLAUDE_CONFIG_DIR` puts it, the real path of an entry linked from one of them, or a plugin source folder): a tool added to `allowed-tools` or `tools`, `tools` removed, a disallowed tool removed,
+  a mode that skips prompts, `plan` or `dontAsk` left, `memory`, hooks or MCP servers added or changed, a new injected
+  shell command. Lists, folded and quoted values, comments and repeated keys are read; any change to a block in another
+  form is blocked. Moving `---` to line 1 counts as adding every grant of the block, and moving it away as removing
+  every restriction, because Claude Code reads it on line 1 only;
+- edit a guarded file with an `old_string` that is not in it as written (line endings, quotes), or make it larger than
+  1 MB: the result cannot be judged;
+- write with a shell command that names the user config folder, its skills, agents or commands, or runs from there (running a script of a skill is
+  allowed, as long as the rest of the command does not name them);
 - add attribution;
 - edit a protected path;
 - turn valid strict-JSON config into something looser or invalid.

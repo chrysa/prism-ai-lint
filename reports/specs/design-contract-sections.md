@@ -57,12 +57,12 @@ twice per run (repo standard: methods, not free functions).
 
 ## Acceptance criteria
 
-- [ ] Fixtures: React web app, mobile app, desktop app, game, plus a CLI/library repo with no UI.
-- [ ] The no-UI fixture produces zero design findings.
-- [ ] Each FR4 code has a positive and a negative test.
-- [ ] `--generate` output is a proposal; nothing is written without approval (test).
-- [ ] A test asserts a single walk (for example by counting `os.walk` calls).
-- [ ] `docs/user/checks.md`, README and `prism-ai-lint.example.toml` (regenerated with
+- [x] Fixtures: React web app, mobile app, desktop app, game, plus a CLI/library repo with no UI.
+- [x] The no-UI fixture produces zero design findings.
+- [x] Each FR4 code has a positive and a negative test.
+- [x] `--generate` output is a proposal; nothing is written without approval (test).
+- [x] A test asserts a single walk (for example by counting `os.walk` calls).
+- [x] `docs/user/checks.md`, README and `prism-ai-lint.example.toml` (regenerated with
       `--print-policy`) document the new codes and policy keys.
 
 ## Constraints & dependencies

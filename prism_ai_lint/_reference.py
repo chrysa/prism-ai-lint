@@ -1,4 +1,4 @@
-"""Reference data: docs snapshot (2026-10), attribution patterns and scaffold templates.
+"""Reference data: docs snapshot (2026-12), attribution patterns and scaffold templates.
 
 Pure data plus one predicate, no engine imports. Sets are extended in place by
 `load_policy` / `load_catalog`, so every module shares the same objects."""
@@ -7,14 +7,70 @@ from __future__ import annotations
 
 import re
 
-# Date the sets below were last checked against the official Claude Code pages (settings, hooks,
-# sub-agents, skills). Change it only together with a read of those pages.
-DOCS_SNAPSHOT = "2026-10"
+# Date the sets below were last checked against the official Claude Code pages (settings-reference,
+# hooks, tools-reference, sub-agents, skills, permission-modes). Change it only together with a read
+# of those pages, and update REFERENCE_SOURCES (end of this file) in the same commit.
+DOCS_SNAPSHOT = "2026-12"
 
 # Settings keys the docs list as removed: still accepted by the parser, but they do nothing.
-REMOVED_SETTINGS_KEYS = {"teammateDefaultModel": "removed in Claude Code v2.1.234"}
+REMOVED_SETTINGS_KEYS = {
+    "feedbackDrafts": "removed on 2026-12-07",
+    "keybindingFlavor": "deprecated since Claude Code v2.1.261",
+    "taskOutputMaxChars": "removed in Claude Code v2.1.277",
+    "teammateDefaultModel": "removed in Claude Code v2.1.234",
+}
+
+# Names found in shared configurations that the settings reference does not list. The parser ignores
+# them, so what they describe is not configured. Each maps to the hint shown to the author.
+MISNAMED_SETTINGS_KEYS = {
+    "autoCompact": "use 'autoCompactEnabled'",
+    "autoCompactThreshold": "the reference has no compaction threshold",
+}
 
 KNOWN_SETTINGS_KEYS = {
+    "allowMobileSimulatorToolsOutsideSandbox",
+    "allowNestedModelAccessUnderForceLogin",
+    "allowedAdminConsoleOrgUUIDs",
+    "attributionProject",
+    "attributionProjectPolicy",
+    "autoScrollEnabled",
+    "awaySummaryEnabled",
+    "axScreenReader",
+    "bashEditDiffEnabled",
+    "customHeadersHelper",
+    "desktopMcpServersListScope",
+    "desktopSessionCleanupPeriodDays",
+    "disableDirectMcpSkills",
+    "disableMobileSimulatorTools",
+    "disableRemotePreviewScripts",
+    "disableWindowsBashCommandSplit",
+    "emojiCompletionEnabled",
+    "enableWorkflows",
+    "enforceAnthropicSignIn",
+    "feedbackSurveyRate",
+    "footerLinksRegexes",
+    "gcpAuthRefresh",
+    "idleCompaction",
+    "inferenceIdpOidc",
+    "keybindingFlavor",
+    "maxProseWidth",
+    "precomputeCompactionEnabled",
+    "preferredNotifChannel",
+    "prefersReducedMotion",
+    "promptSuggestionEnabled",
+    "remote",
+    "respondToBashCommands",
+    "showClearContextOnPlanAccept",
+    "showTurnDuration",
+    "sshHostCommands",
+    "syntaxHighlightingDisabled",
+    "taskOutputMaxChars",
+    "terminalProgressBarEnabled",
+    "terminalTitleFromRename",
+    "vimInsertModeRemaps",
+    "wheelScrollAccelerationEnabled",
+    "workflowKeywordTriggerEnabled",
+    "wslInheritsWindowsSettings",
     "$schema",
     "additionalDirectories",
     "agent",
@@ -172,17 +228,30 @@ KNOWN_SETTINGS_KEYS = {
     "voiceEnabled",
     "worktree",
 }
-# Keys a repository file cannot set (dead config in .claude/settings*.json).
+# Keys a repository file cannot set (dead config in .claude/settings*.json). --fix removes them, so a key
+# belongs here only while the reference gives it no project scope (forceLogin* left it: they now apply).
 PROJECT_DEAD_KEYS = {
     "autoMode": "not read from shared project settings",
     "modelPicker": "ignored in project and local settings",
     "claudeMd": "honored only in managed settings",
     "allowManagedPermissionRulesOnly": "managed settings only",
     "allowManagedHooksOnly": "managed settings only",
-    "forceLoginMethod": "managed settings only",
-    "forceLoginOrgUUID": "managed settings only",
 }
 KNOWN_TOOLS = {
+    "CodeHost",
+    "ListConnectors",
+    "ListPlugins",
+    "ListSkills",
+    "McpEvents",
+    "propose_skills",
+    "ReadNotifications",
+    "REPL",
+    "SearchMcpRegistry",
+    "SearchPlugins",
+    "SearchSkills",
+    "SuggestConnectors",
+    "SuggestPluginInstall",
+    "SuggestSkills",
     "Agent",
     "Artifact",
     "AskUserQuestion",
@@ -300,6 +369,8 @@ ABS_ROOTS = {
 }
 
 KNOWN_HOOK_EVENTS = {
+    "Interrupt",
+    "PreSkillShellCommand",
     "SessionStart",
     "Setup",
     "UserPromptSubmit",
@@ -340,6 +411,7 @@ TOOL_EVENTS = {
     "PostToolUseFailure",
     "PermissionRequest",
     "PermissionDenied",
+    "PreSkillShellCommand",
 }
 NO_MATCHER_EVENTS = {
     "UserPromptSubmit",
@@ -360,8 +432,8 @@ HOOK_TYPES = {
     "prompt": ("prompt",),
     "agent": ("prompt",),
 }
-# Optional handler fields (hooks docs, 2026-10): name -> accepted type or values.
-HOOK_FIELD_TYPES = {
+# Optional handler fields (hooks docs, 2026-12): name -> accepted type or values.
+HOOK_FIELD_TYPES: dict[str, type | tuple[str, ...]] = {
     "onFailure": ("block",),
     "asyncRewake": bool,
     "continueOnBlock": bool,
@@ -407,6 +479,9 @@ SKILL_TYPOS = {
     "argumentHint": "argument-hint",
 }
 AGENT_FIELDS = {
+    "autoCompactWindow",
+    "experimental",
+    "omitClaudeMd",
     "name",
     "description",
     "tools",
@@ -577,11 +652,14 @@ AGENTS_SKELETON = """# {name}
 """
 
 
-# Claude model lineup, docs snapshot 2026-10 (platform.claude.com models overview).
+# Claude model lineup, docs snapshot 2026-12 (platform.claude.com models overview).
 # Tier order is cost order, cheapest first. Anything pinned to an id outside CURRENT_MODELS
 # is older: still available (LEGACY_MODELS) but not the recommended generation.
-CURRENT_MODELS = {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"}
+CURRENT_MODELS = {"claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"}
 LEGACY_MODELS = {
+    "claude-fable-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
     "claude-fable-5",
     "claude-opus-5",
     "claude-opus-4-8",
@@ -592,7 +670,7 @@ LEGACY_MODELS = {
     "claude-sonnet-4-6",
     "claude-haiku-4-5",
 }
-MODEL_SNAPSHOT = "2026-10"
+MODEL_SNAPSHOT = "2026-12"
 
 
 # claude-<family>-<major>[-<minor>] (current naming) and claude-<n>-... / claude-instant-... (pre-2025 naming).
@@ -609,7 +687,7 @@ def model_status(name: str) -> str:
     """'current', 'legacy' or '' (an alias such as 'sonnet', or an id newer than this snapshot).
 
     An id is legacy when the snapshot lists it, uses the pre-2025 naming, or is an older version of a family whose
-    current id is known (claude-sonnet-4-5 < claude-sonnet-5-5). A newer version is not judged (D-047).
+    current id is known (claude-sonnet-4-5 < claude-sonnet-5-6). A newer version is not judged (D-047).
     """
     base = re.sub(r"(\[1m\])?$", "", name.strip().lower())
     base = re.sub(r"-\d{8}$", "", base)
@@ -622,7 +700,7 @@ def model_status(name: str) -> str:
     return "legacy" if gen and gen[0] in current and gen[1] < current[gen[0]] else ""
 
 
-# defaultMode values (permission-modes docs, 2026-10); anything else is a typo.
+# defaultMode values (permission-modes docs, 2026-12); anything else is a typo.
 PERMISSION_MODES = {"default", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"}
 MODEL_ALIASES = {"sonnet", "opus", "haiku", "fable"}
 
@@ -748,3 +826,58 @@ CODEX_AGENT_REQUIRED = ("name", "description", "developer_instructions")
 CODEX_PROJECT_DOC_MAX_BYTES = 32 * 1024  # project_doc_max_bytes default
 # Reasoning efforts by cost, as listed in the docs; model-dependent, unknown values are not judged.
 CODEX_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+
+# --------------------------------------------------------------------------- #
+# Where each reference group comes from and when it was last compared with that page (ISO date).
+# group -> (source URL, observed, constants). `ReferenceFreshness` reports groups past a policy age.
+# --------------------------------------------------------------------------- #
+
+MODELS_DOCS = "https://platform.claude.com/docs/en/models/overview"
+
+REFERENCE_SOURCES: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "settings-keys": (
+        CLAUDE_DOCS + "settings-reference",
+        "2026-12-25",
+        ("KNOWN_SETTINGS_KEYS", "REMOVED_SETTINGS_KEYS", "MISNAMED_SETTINGS_KEYS", "PROJECT_DEAD_KEYS"),
+    ),
+    "hooks": (
+        CLAUDE_DOCS + "hooks",
+        "2026-12-25",
+        ("KNOWN_HOOK_EVENTS", "TOOL_EVENTS", "NO_MATCHER_EVENTS", "HOOK_TYPES", "HOOK_FIELD_TYPES"),
+    ),
+    "tools": (CLAUDE_DOCS + "tools-reference", "2026-12-25", ("KNOWN_TOOLS", "LEGACY_TOOLS")),
+    "permission-rules": (
+        CLAUDE_DOCS + "permissions",
+        "2026-10-11",
+        ("RULE_ONLY_TOOLS", "SPECIFIER_TOOLS", "PATH_TOOL_REMAP", "PRIMARY_PARAMS", "READONLY_BUILTINS"),
+    ),
+    "permission-modes": (CLAUDE_DOCS + "permission-modes", "2026-12-25", ("PERMISSION_MODES",)),
+    "skill-fields": (CLAUDE_DOCS + "skills", "2026-12-25", ("SKILL_FIELDS", "SKILL_SPEC_FIELDS")),
+    "agent-fields": (CLAUDE_DOCS + "sub-agents", "2026-12-25", ("AGENT_FIELDS",)),
+    "models": (MODELS_DOCS, "2026-12-25", ("CURRENT_MODELS", "LEGACY_MODELS", "MODEL_ALIASES")),
+    "codex-config": (
+        CODEX_DOCS + "config-file/config-reference",
+        "2026-11-02",
+        (
+            "CODEX_KNOWN_KEYS",
+            "CODEX_DEPRECATED_KEYS",
+            "CODEX_DEPRECATED_FEATURES",
+            "CODEX_PROJECT_IGNORED_KEYS",
+            "CODEX_APPROVAL_POLICIES",
+            "CODEX_APPROVAL_DEPRECATED",
+            "CODEX_APPROVAL_UNSUPPORTED",
+            "CODEX_SANDBOX_MODES",
+            "CODEX_PERMISSION_PROFILES",
+            "CODEX_TRUST_LEVELS",
+            "CODEX_MCP_FIELDS",
+            "CODEX_PROJECT_DOC_MAX_BYTES",
+            "CODEX_EFFORTS",
+        ),
+    ),
+    "codex-hooks": (
+        CODEX_DOCS + "hooks",
+        "2026-11-02",
+        ("CODEX_HOOK_EVENTS", "CODEX_HOOK_HANDLER_TYPES", "CODEX_HOOK_SKIPPED_TYPES"),
+    ),
+    "codex-agents": (CODEX_DOCS + "subagents", "2026-11-02", ("CODEX_AGENT_REQUIRED",)),
+}

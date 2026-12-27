@@ -42,10 +42,10 @@ V1 asks for a "dated snapshot/reference mechanism" in P0.
 
 ## Acceptance criteria
 
-- [ ] Every group in `_reference.py` has `source` and `observed`; a test fails if one is missing.
-- [ ] A test with a fake "today" checks the stale finding threshold.
-- [ ] JSON exposes the oldest observation date under a versioned key.
-- [ ] Selfcheck stays at `traces in repo: 0`.
+- [x] Every group in `_reference.py` has `source` and `observed`; a test fails if one is missing.
+- [x] A test with a fake "today" checks the stale finding threshold.
+- [x] JSON exposes the oldest observation date under a versioned key.
+- [x] Selfcheck stays at `traces in repo: 0`.
 
 ## Constraints & dependencies
 

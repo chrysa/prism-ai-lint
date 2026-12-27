@@ -50,7 +50,7 @@ class DesktopChecker:
     def _package(text: str) -> dict:
         try:
             package = json.loads(text or "{}")
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return {}
         return package if isinstance(package, dict) else {}
 

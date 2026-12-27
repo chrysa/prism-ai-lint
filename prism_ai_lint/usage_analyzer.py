@@ -39,7 +39,7 @@ class UsageAnalyzer:
                         continue
                     try:
                         rec = json.loads(raw)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     if isinstance(rec, dict):
                         yield rec

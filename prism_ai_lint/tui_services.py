@@ -21,7 +21,7 @@ class TuiServices:
     frontmatter_of: Callable
     _writable: Callable
     load_json_file: Callable
-    _ask: Callable
+    _ask: Callable[..., str]
     advice: Callable
     _fr_plural: Callable
     _trash: Callable
@@ -36,6 +36,7 @@ class TuiServices:
     set_frontmatter: Callable
     move_to_metadata: Callable
     backup: Callable
+    ensure_in_scope: Callable[..., None]
     dump_json: Callable
     feedback_rows: Callable[[Report], list[dict]]
     proposal_edits: Callable[[dict, dict], dict[Path, tuple[str, str]]]

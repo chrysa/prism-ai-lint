@@ -6,7 +6,7 @@
 #
 # makefile-tier: lib
 
-PY ?= python3
+PY ?= uv run --locked python
 SOURCE := prism_ai_lint prism-ai-lint.py
 TESTS := tests
 REPORTS_DIR := .reports
@@ -18,15 +18,18 @@ export MYPY_CACHE_DIR := /tmp/prism-ai-lint-mypy-cache
 .DEFAULT_GOAL := help
 
 .PHONY: help install dev lint format typecheck test cov test-cov \
-        docker-test build clean selfcheck check ci ci-lint ci-test \
+        docker-test build clean selfcheck lock-check check ci ci-lint ci-test \
         pre-commit pre-commit-install pre-commit-update changelog
 
 help:  ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "} {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
-install:  ## Install dev dependencies (from pyproject optional-deps)
-	@$(PY) -m pip install --upgrade pytest pytest-cov ruff mypy PyYAML pre-commit
+install:  ## Install dev dependencies (uv, locked: pyproject optional-deps)
+	@uv sync --locked --extra dev
+
+lock-check:  ## Check uv.lock is up to date with pyproject.toml
+	@uv lock --check
 
 lint:  ## Ruff check + format verification (line length 120)
 	@$(PY) -m ruff check $(SOURCE) $(TESTS)
@@ -43,14 +46,14 @@ test:  ## Run the test suite
 
 dev: install pre-commit-install  ## Set up a dev environment (deps + git hooks)
 
-cov:  ## Tests with coverage incl. CLI subprocesses (floor 60%, target 90%)
+cov:  ## Tests with coverage incl. CLI subprocesses (floor 85%, target 90%)
 	@rm -f .coverage .coverage.*
 	@mkdir -p $(REPORTS_DIR)
 	@COVERAGE_RUN=1 COVERAGE_FILE=$(CURDIR)/.coverage $(PY) -m coverage run \
 		--parallel-mode --rcfile=$(CURDIR)/pyproject.toml -m pytest -q
 	@COVERAGE_FILE=$(CURDIR)/.coverage $(PY) -m coverage combine --rcfile=$(CURDIR)/pyproject.toml
 	@COVERAGE_FILE=$(CURDIR)/.coverage $(PY) -m coverage report --rcfile=$(CURDIR)/pyproject.toml \
-		--fail-under=60
+		--fail-under=85
 	@COVERAGE_FILE=$(CURDIR)/.coverage $(PY) -m coverage xml --rcfile=$(CURDIR)/pyproject.toml \
 		-o $(REPORTS_DIR)/coverage.xml
 
@@ -64,24 +67,26 @@ build:  ## Validate the script parses and runs (no build step: dependency-free)
 	@$(PY) prism-ai-lint.py --version
 
 docker-test:  ## Run the test suite in a container (CI parity)
-	@docker run --rm -v "$(CURDIR)":/w -w /w python:3.14-slim sh -c \
-		"pip install -q pytest pytest-cov PyYAML && python -m pytest -q"
+	@docker run --rm -v "$(CURDIR)":/w -w /w \
+		-e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy -e UV_NO_CACHE=1 \
+		ghcr.io/astral-sh/uv:0.13.15-python3.14-trixie-slim sh -c \
+		"uv sync --locked --extra dev --no-install-project && uv run --locked --no-sync python -m pytest -q"
 
 pre-commit-install:  ## Install the pre-commit git hooks
-	@pre-commit install
+	@uv run --locked pre-commit install
 
 pre-commit:  ## Run all pre-commit hooks on all files
-	@pre-commit run --all-files
+	@uv run --locked pre-commit run --all-files
 
 pre-commit-update:  ## Update pinned pre-commit hook versions
-	@pre-commit autoupdate
+	@uv run --locked pre-commit autoupdate
 
 check: lint typecheck test  ## Lint, type-check, then test
 
 # CI entry points.
 ci-lint: lint typecheck  ## CI: static checks only
 ci-test: test selfcheck  ## CI: tests + self-check
-ci: lint typecheck test selfcheck  ## Full CI gate
+ci: lock-check lint typecheck test selfcheck  ## Full CI gate
 
 changelog:  ## Regenerate CHANGELOG.md from Conventional Commits (git-cliff)
 	@git cliff --output CHANGELOG.md

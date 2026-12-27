@@ -24,7 +24,7 @@ def test_legacy_ids_are_detected_by_generation(linter_module):
     assert status("claude-sonnet-4-5") == "legacy"
     assert status("claude-3-5-sonnet-20241022") == "legacy"
     assert status("claude-opus-4-1") == "legacy"
-    assert status("claude-sonnet-5-5") == "current"
+    assert status("claude-sonnet-5-6") == "current"
     assert status("claude-sonnet-6") == ""  # newer than the snapshot: not judged
     assert status("sonnet") == ""
 

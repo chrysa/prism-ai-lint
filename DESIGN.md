@@ -10,7 +10,9 @@
 ## 1. Surface and status
 
 - **Surfaces:** command-line report (`text`, default), machine output (`--format json`), and an
-  interactive terminal review (`-i`). No graphical UI. **[implemented]**
+  interactive terminal review (`-i`), and the static tool registry (`--list-tools`, Markdown table or
+  `--format json` with `tool_registry_schema_version`, see [docs/tool-registry.md](docs/tool-registry.md)).
+  No graphical UI. **[implemented]**
   ([_engine.py](prism_ai_lint/_engine.py), [tui_app.py](prism_ai_lint/tui_app.py),
   [terminal_view.py](prism_ai_lint/terminal_view.py))
 - **Lifecycle:** shipped, public, generic: no organisation's policy is built into these surfaces.
@@ -34,6 +36,8 @@ change.
   from what is left for the human. **[implemented]** (D-001: automatic actions only tighten)
 - **J3 — Review interactively:** `-i` → sections → each change shown as a diff → explicit
   accept/skip; critical files ask for human validation. **[implemented]**
+  `--full-yes` accepts for the human; without a terminal it keeps duplicate files and prints
+  "Kept: ... only with --allow-deletions" unless that flag is given. **[implemented]**
 - **Density:** repeated codes collapse into groups unless `--all`; the brief summary comes first.
 
 - **J4 — Measure:** `prism-ai-lint --usage` → totals, then hook-injected context, tool output, repeated reads and

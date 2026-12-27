@@ -12,12 +12,12 @@ from prism_ai_lint._reference import CURRENT_MODELS, LEGACY_MODELS, model_status
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        ("claude-sonnet-5-5", "current"),
-        ("claude-fable-5-1", "current"),
+        ("claude-sonnet-5-6", "current"),
+        ("claude-fable-5-2", "current"),
         ("claude-haiku-5-5", "current"),
         ("claude-opus-4-5-20251101", "legacy"),
         ("claude-sonnet-4-6", "legacy"),
-        ("claude-opus-5-5[1m]", "current"),
+        ("claude-opus-5-6[1m]", "current"),
         ("sonnet", ""),
         ("opus", ""),
         ("", ""),
@@ -59,16 +59,16 @@ def test_legacy_pinned_model_is_reported(linter_module, tmp_path, monkeypatch):
 
 
 def test_alias_and_current_ids_are_not_reported(linter_module, tmp_path, monkeypatch):
-    for model in ("sonnet", "claude-sonnet-5-5", "claude-fable-5-1"):
+    for model in ("sonnet", "claude-sonnet-5-6", "claude-fable-5-2"):
         codes = [f.code for f in _check(linter_module, tmp_path / model, monkeypatch, user_model=model)]
         assert "MODEL_LEGACY" not in codes
 
 
 def test_fable_is_flagged_as_a_heavy_default(linter_module, tmp_path, monkeypatch):
-    codes = [f.code for f in _check(linter_module, tmp_path, monkeypatch, user_model="claude-fable-5-1")]
+    codes = [f.code for f in _check(linter_module, tmp_path, monkeypatch, user_model="claude-fable-5-2")]
     assert "TOKEN_MODEL" in codes
 
 
 def test_sonnet_default_is_not_heavy(linter_module, tmp_path, monkeypatch):
-    codes = [f.code for f in _check(linter_module, tmp_path, monkeypatch, user_model="claude-sonnet-5-5")]
+    codes = [f.code for f in _check(linter_module, tmp_path, monkeypatch, user_model="claude-sonnet-5-6")]
     assert "TOKEN_MODEL" not in codes

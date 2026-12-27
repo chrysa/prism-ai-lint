@@ -117,13 +117,14 @@ prism-ai-lint . --align --fix      # mirror deny/ask rules and the guard between
 | `--diff` | Show diff of changes |
 | `--audit` | Strictly read-only: report findings and list every file `--fix --generate` would change; exit 1 when anything is pending (CI drift check) |
 | `--report FILE` | Also write a Markdown report (profile, findings, fixed / needs a decision, next command) to FILE; refused inside a scanned repo |
+| `--allow-deletions` | With `--full-yes`/`--force` and no terminal (CI, cron), also remove the duplicate files the review recommends; without it an unattended run keeps every file |
 | `--force` | Like `--full-yes --generate`, and regenerate from scratch every file the tool generates (hooks, skills, subagents, generated settings keys), backups kept. Existing `deny`/`ask` rules and guard hooks are kept, `CLAUDE.md`/`AGENTS.md`/`.mcp.json` untouched; refused with `--audit` |
 | `-v` | Logs; `-vv` includes doc refs; `-vvv` is debug |
 | `-q` | Errors only |
 | `--strict` | Exit 1 on warnings (for CI) |
-| `--format json` | Machine-readable output |
+| `--format json` | Machine-readable output, schema in [docs/json-output.md](docs/json-output.md) |
 
-**More**: `--policy FILE`, `--catalog FILE`, `--plugin-dir DIR` (trusted check plugins; current-directory plugins load only after an interactive yes, see [docs/user/plugins.md](docs/user/plugins.md)), `--guard`, `--dump-reference`, `--print-policy`, `--list-plugins`, `--usage` (measured token use of recent sessions, see [docs/user/tokens.md](docs/user/tokens.md)), `--restore [DIR]`, `--no-cli`, `--no-rtk`, `--no-scaffold`, `--no-update-check`, `--graphify`, `--rtk-report`, `--report-issue`.
+**More**: `--policy FILE`, `--catalog FILE`, `--plugin-dir DIR` (trusted check plugins; current-directory plugins load only after an interactive yes, see [docs/user/plugins.md](docs/user/plugins.md)), `--guard`, `--dump-reference`, `--print-policy`, `--list-plugins`, `--list-tools` (what audit/fix/align/guard/convert do per agent tool, see [docs/tool-registry.md](docs/tool-registry.md)), `--usage` (measured token use of recent sessions, see [docs/user/tokens.md](docs/user/tokens.md)), `--restore [DIR]`, `--no-cli`, `--no-rtk`, `--no-scaffold`, `--no-update-check`, `--graphify`, `--rtk-report`, `--report-issue`.
 
 `--report-issue` prints an anonymized Markdown body for the findings that have no automatic fix (paths, hosts, e-mails, URLs, names and quoted values replaced by stable tokens; secrets removed). It is a local preview: nothing is ever sent. Forbid it with `PRISM_AI_LINT_REPORTING=off` or `[reporting] mode = "off"`.
 
@@ -185,11 +186,11 @@ Tune generation in `.prism-ai-lint.toml` `[generate]` section: which skills/agen
 
 **Hooks**: event names, handler types, missing scripts, script permissions, gating scripts (must exit 2), `mcp__server` matchers that match nothing.
 
-**Instructions**: size (200-line target), `@imports` (missing, circular, external), `AGENTS.md` import rules, auto-memory `MEMORY.md` size.
+**Instructions**: size (200-line target), `@imports` (missing, circular, external), `AGENTS.md` import rules, `CLAUDE.md` and `AGENTS.md` holding the same lines with no import between them (`INSTR_CROSS_TOOL_COPY`), a project skill repeating those lines (`SKILL_REPEATS_INSTRUCTIONS`), skills or subagents sharing one description (`DESCRIPTION_DUPLICATE`), a directive and its exact opposite in always-loaded files (`INSTR_CONTRADICTION`), auto-memory `MEMORY.md` size.
 
 **MCP**: shape, command/args, secrets replaced by `${VAR}`, server count.
 
-**Skills/subagents/commands**: frontmatter, `trigger` copied to `when_to_use`, descriptions (1536-char cap when listed), 500-line body, side-effect skills without `disable-model-invocation`, duplicates, families.
+**Skills/subagents/commands**: frontmatter, `trigger` copied to `when_to_use`, descriptions (1536-char cap when listed), 500-line body, bodies over 200 lines that reference no supporting file (`skills.disclosure_lines`), side-effect skills without `disable-model-invocation`, duplicates, families.
 
 **Rules**: invalid `paths` patterns, frontmatter on line 1.
 
@@ -203,7 +204,7 @@ Tune generation in `.prism-ai-lint.toml` `[generate]` section: which skills/agen
 
 **Instruction files and listing** (report only): `INSTR_DEAD_REF` lists the `make`/`npm run` commands and repo-relative files that `CLAUDE.md`, `AGENTS.md` and `.claude/rules` name but that do not exist (a path is judged only when its first directory exists, a Makefile with `include` or a package without scripts is not judged). `TOKEN_LISTING_BUDGET` flags a skill listing above about 2000 tokens per turn, naming the biggest skills that could set `disable-model-invocation: true`, and subagent descriptions above 15000 tokens.
 
-**Design contracts** (optional `DESIGN.md`, root or nested, report only, never edited): `DESIGN_UNREFERENCED` (no instruction file points to the contract, and agents never load `DESIGN.md` by its name), `DESIGN_ALWAYS_LOADED` (an always-loaded file `@`-imports it into every session), `DESIGN_DEAD_LINK` (a local Markdown link resolves to nothing, judged from the contract's own folder), `DESIGN_LONG` (past the on-demand budget, 400 lines / ~10000 tokens) and `DESIGN_EXTERNAL` (a symlink out of the project, not read). Its `@` imports and the commands it names are checked like an instruction file's, commands against the nearest `Makefile` / `package.json`. No contract is required, and no check judges the design itself.
+**Design contracts** (optional `DESIGN.md`, root or nested, report only, never edited): `DESIGN_UNREFERENCED` (no instruction file points to the contract, and agents never load `DESIGN.md` by its name), `DESIGN_ALWAYS_LOADED` (an always-loaded file `@`-imports it into every session), `DESIGN_DEAD_LINK` (a local Markdown link resolves to nothing, judged from the contract's own folder), `DESIGN_LONG` (past the on-demand budget, 400 lines / ~10000 tokens) and `DESIGN_EXTERNAL` (a symlink out of the project, not read). Its `@` imports and the commands it names are checked like an instruction file's, commands against the nearest `Makefile` / `package.json`. For projects with a user interface only: `DESIGN_ABSENT` (no contract, local or linked), `DESIGN_SECTION_MISSING` (opt-in through `[design] sections`), `DESIGN_RULE_UNTESTED` (an accessibility rule no tool checks) and `DESIGN_CONTRADICTION` (a CSS token with another colour in the stylesheets); `--generate -i` proposes an outline. No check judges the design itself.
 
 **MCP and subagent loading** (report only): `MCP_RESERVED_NAME` (a server named like one the app reserves), `MCP_WHITESPACE` (leading or trailing whitespace, or a zero-width space, in a command, url, argument, env value or header: it is not trimmed), `AGENT_NAME_SKIPPED` (a subagent name that starts with `-`, contains `:` or is over 256 characters is skipped at load).
 
@@ -299,7 +300,7 @@ CI runs Python toolchain directly (no `make`): `ruff`, `mypy`, `pytest`, self-ch
 
 ## Limits
 
-- Reference data is a snapshot (2026-10, checked against the official settings, hooks, sub-agents and skills pages); unknown keys flagged as info, never errors.
+- Reference data is a snapshot (2026-12); each group carries its source page and date (`--dump-reference`), and `REFERENCE_STALE` reports groups older than `[freshness] max_age_days` (120). Unknown keys are flagged as info, never errors.
 - Codex snapshot: 2026-11 (config reference, `config-schema.json`, hooks, rules, subagents, AGENTS.md and skills pages). A Codex hook that crashes or times out does not block the tool call: the guard can only fail closed on errors it catches (exit 2).
 - Guard's shell check is heuristic; rely on the sandbox for OS-level boundary.
 - Permission rules alone are not a security boundary; the sandbox is.
@@ -307,5 +308,6 @@ CI runs Python toolchain directly (no `make`): `ruff`, `mypy`, `pytest`, self-ch
 ## Fully automated repair
 
 ```sh
+prism-ai-lint . --full-yes --allow-deletions   # same without a terminal, duplicate files removed too
 prism-ai-lint . --full-yes   # runs --fix, accepts all local interactive actions
 ```

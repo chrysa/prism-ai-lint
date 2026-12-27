@@ -144,7 +144,7 @@ class McpChecker:
         log(1, f"{path}", 1)
         try:
             data, repaired = lenient_json(raw)
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "JSON_INVALID", path, f"invalid JSON, not auto-repairable: {e}")
             return
         if repaired:
@@ -187,7 +187,7 @@ class McpChecker:
             return
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             rep.add("error", "JSON_INVALID", path, f"invalid JSON ({e}); restore from ~/.claude/backups/")
             return
         log(1, f"{path} (read-only)", 1)
