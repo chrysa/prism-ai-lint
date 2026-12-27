@@ -73,7 +73,7 @@ jobs:
         run: |
           include=$(printf '*/%s.py,' guard_checker guard_command content_validation permission_rule rule_repairer \
             permission_optimizer api_key_scanner secret_scan write_scope fix_applier frontmatter_grants \
-            asset_links)
+            asset_links rule_index)
           COVERAGE_FILE="$PWD/.coverage" uv run --locked --no-sync python -m coverage report --rcfile="$PWD/pyproject.toml" \
             --include="${include%,}" --fail-under=90
       - name: Sonar project version (latest release tag)
