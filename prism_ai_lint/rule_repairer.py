@@ -20,9 +20,13 @@ from prism_ai_lint._runtime import log
 from prism_ai_lint.permission_rule import SHELL_TOOLS, PermissionRule
 from prism_ai_lint.report import Report
 
+ALIASED_TOOLS = frozenset({"Task"})  # old names Claude Code still honours: renaming them changes no grant
+
 
 class RuleRepairer:
-    """Repair the rules of one list (`allow`, `ask` or `deny`) of one settings file; every repair is reported."""
+    """Repair the rules of one list (`allow`, `ask` or `deny`) of one settings file; every repair is reported.
+
+    An `allow` rule that Claude Code ignores grants nothing: its working form is reported, never written (D-057)."""
 
     LOOSE_RE = re.compile(r"^([A-Za-z_*][\w*-]*)\s*(?:\((.*?)(\))?|:\s*(.+)|\s+(.+))?$", re.S)
     COLON_MID_RE = re.compile(r":\*(?=\s*\S)")
@@ -35,9 +39,15 @@ class RuleRepairer:
         self.path = path
         self.rep = rep
         self.rule_style = rule_style
+        self._would_grant = False  # the current allow rule has a working form that grants more than it does today
 
     def repair(self, rule: Any) -> str | None:
-        """The repaired rule, or None to drop it."""
+        """The repaired rule, or None to drop it. An allow rule left for the human comes back as written."""
+        self._would_grant = False
+        fixed = self._repaired(rule)
+        return rule if fixed is not None and self._would_grant else fixed
+
+    def _repaired(self, rule: Any) -> str | None:
         r = self._strict_syntax(rule)
         if r is None:
             return None
@@ -60,6 +70,15 @@ class RuleRepairer:
     def _note(self, level: str, code: str, msg: str, fixable: bool = True) -> None:
         self.rep.add(level, code, self.path, f"{self.key}: {msg}", fixable)
         log(2, f"{self.key}: {msg}", 2)
+
+    def _rewrite(self, level: str, code: str, problem: str, new: str) -> str:
+        """Report a rewrite that makes an ignored rule work; for an allow rule that is a new grant (never loosen)."""
+        if self.key == "allow":
+            self._would_grant = True
+            self._note(level, code, f"{problem}; {new!r} would grant it (not changed, decide by hand)", False)
+        else:
+            self._note(level, code, f"{problem}; rewritten as {new!r}")
+        return new
 
     def _widens(self, code: str, r: str, tool: str) -> None:
         """Without its specifier an allow rule grants the whole tool: left for the human (never loosen)."""
@@ -98,7 +117,7 @@ class RuleRepairer:
             tool = self.TOOL_CASE.get(tool.lower(), tool)
         fixed = tool if spec is None else f"{tool}({spec.strip()})"
         if fixed != r:
-            self._note("warn", "PERM_SYNTAX", f"{r!r} rewritten as {fixed!r}")
+            return self._rewrite("warn", "PERM_SYNTAX", f"{r!r} is not valid rule syntax", fixed)
         return fixed
 
     def _current_tool(self, r: str) -> str:
@@ -106,8 +125,11 @@ class RuleRepairer:
         if tool not in LEGACY_TOOLS or (tool == "MultiEdit" and spec):
             return r
         new = LEGACY_TOOLS[tool] if spec is None else f"{LEGACY_TOOLS[tool]}({spec})"
-        self._note("warn", "PERM_LEGACY_TOOL", f"{r!r} uses legacy tool {tool!r}; rewritten as {new!r}")
-        return new
+        problem = f"{r!r} uses legacy tool {tool!r}"
+        if tool in ALIASED_TOOLS:
+            self._note("warn", "PERM_LEGACY_TOOL", f"{problem}; rewritten as {new!r}")
+            return new
+        return self._rewrite("warn", "PERM_LEGACY_TOOL", problem, new)
 
     def _primary_param(self, r: str) -> str:
         """A parameter rule on the tool's primary field is ignored: use the plain specifier."""
@@ -123,8 +145,7 @@ class RuleRepairer:
             new = f"WebFetch(domain:{self._host(value) or value})"
         else:
             new = f"{tool}({value})" if value else tool
-        self._note("error", "PERM_PRIMARY_PARAM", f"{r!r} is ignored by Claude Code; rewritten as {new!r}")
-        return new
+        return self._rewrite("error", "PERM_PRIMARY_PARAM", f"{r!r} is ignored by Claude Code", new)
 
     def _path_tool(self, r: str) -> str:
         """Path rules of some tools are never consulted: the Read or Edit rule is."""
@@ -132,8 +153,7 @@ class RuleRepairer:
         if tool not in PATH_TOOL_REMAP or not spec:
             return r
         new = f"{PATH_TOOL_REMAP[tool]}({spec})"
-        self._note("warn", "PERM_PATH_TOOL", f"{r!r} is never consulted; rewritten as {new!r}")
-        return new
+        return self._rewrite("warn", "PERM_PATH_TOOL", f"{r!r} is never consulted", new)
 
     def _web_fetch_domain(self, r: str) -> str:
         tool, spec = self._parts(r)
@@ -143,8 +163,7 @@ class RuleRepairer:
         if not host:
             return r
         new = f"WebFetch(domain:{host})"
-        self._note("warn", "PERM_WEBFETCH", f"{r!r} rewritten as {new!r}")
-        return new
+        return self._rewrite("warn", "PERM_WEBFETCH", f"{r!r} is not a domain rule", new)
 
     def _no_specifier(self, r: str) -> str:
         tool, spec = self._parts(r)
@@ -164,8 +183,7 @@ class RuleRepairer:
         if tool not in SHELL_TOOLS or not spec or not self.COLON_MID_RE.search(spec):
             return r
         new = f"{tool}({self.COLON_MID_SUB_RE.sub(' *', spec)})"
-        self._note("error", "PERM_COLON_MID", f"{r!r} never matches; rewritten as {new!r}")
-        return new
+        return self._rewrite("error", "PERM_COLON_MID", f"{r!r} never matches", new)
 
     def _path_anchor(self, r: str) -> str:
         tool, spec = self._parts(r)
@@ -173,8 +191,7 @@ class RuleRepairer:
             return r
         if spec.lstrip("/").split("/", 1)[0] in ABS_ROOTS:
             new = f"{tool}(/{spec})"
-            self._note("warn", "PERM_ABS_PATH", f"{r!r} anchors at the settings source; rewritten as {new!r}")
-            return new
+            return self._rewrite("warn", "PERM_ABS_PATH", f"{r!r} anchors at the settings source", new)
         if self.scope == "user":
             self._note("info", "PERM_USER_ANCHOR", f"{r!r} resolves under ~/.claude/ in user settings", False)
         return r

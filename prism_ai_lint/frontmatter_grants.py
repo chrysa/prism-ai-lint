@@ -134,7 +134,7 @@ class FrontmatterGrants:
         tokens.add("".join(current).strip("'\"\r\n"))  # an unclosed parenthesis swallows the rest: never known
         return tokens - self.YAML_MARKS - {""}
 
-    def loose_mode(self) -> set[str]:
-        """What `permissionMode` holds when it is not exactly one mode that keeps the prompts."""
-        mode = self.kept("permissionMode")
+    def loose_mode(self, key: str = "permissionMode") -> set[str]:
+        """What a permission mode key holds when it is not exactly one mode that keeps the prompts."""
+        mode = self.kept(key)
         return set() if len(mode) <= 1 and mode <= self.SAFE_MODES else mode

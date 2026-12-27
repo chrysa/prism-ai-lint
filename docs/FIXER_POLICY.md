@@ -24,7 +24,11 @@ If a change *could* loosen, it is **reported as a finding and left for the human
 - Repair syntax: JSON comments / trailing commas / BOM, strict-JSON re-emit, `$schema`.
 - Migrate deprecated keys to their current form (e.g. `includeCoAuthoredBy` → attribution off).
 - Rename legacy tool names to canonical ones (`Task` → `Agent`).
-- Rewrite path rules attached to tools that never consult them onto the right tool.
+- Rewrite a `deny` or `ask` rule that Claude Code ignores into the form that works (path rules on the wrong tool,
+  `:*` in the middle, primary-field parameters, URLs, single-slash absolute paths, loose syntax, removed tools).
+  The same `allow` rule is reported with its working form and left as is: it grants nothing today (D-057).
+- Rename misspelt frontmatter keys, move a frontmatter to line 1, rename `skill.md` or a flat skill file, unless that
+  would switch on `allowed-tools`, hooks, MCP servers or a mode that skips prompts: then report only (D-057).
 - Drop a rule that a broader kept rule of the same list covers. An `allow` rule whose specifier is invalid is reported
   and left as is: the bare tool would allow every use.
 - Add **deny** entries required by policy (`required_deny`), and rtk twin **deny** rules.

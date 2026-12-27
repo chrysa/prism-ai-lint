@@ -61,17 +61,59 @@ def test_triggers_move_to_when_to_use(check, triggers):
 
 
 def test_frontmatter_defects_are_repaired(check):
-    text = (
-        "\n\n---\nname: other\nallowed_tools: Bash(*)\nagent: x\n---\n"
-        "The `deploy` skill ships the current build to staging.\n"
-    )
+    text = "\n\n---\nname: other\nagent: x\n---\nThe `deploy` skill ships the current build to staging.\n"
     codes, rep, root = check({"skills/deploy/SKILL.md": text})
     out = rep.current(root / "skills/deploy/SKILL.md")
     expected = {"FRONTMATTER_OFFSET", "SKILL_NAME", "SKILL_DESCRIPTION", "SKILL_FORK_FIELD", "SKILL_SIDE_EFFECT"}
-    assert expected | {"SKILL_BROAD_TOOLS"} <= codes
+    assert expected <= codes
     assert out.startswith("---\nname: deploy\n")
     assert "disable-model-invocation: true" in out
-    assert "allowed-tools: Bash(*)" in out
+
+
+GRANT = "---\nname: notes\ndescription: Checks notes.\n{}\n---\n" + BODY
+
+
+@pytest.mark.parametrize(
+    ("rel", "text", "code"),
+    [
+        ("skills/notes/SKILL.md", GRANT.format("allowed_tools: Bash(*)"), "SKILL_FIELD"),
+        ("skills/notes/SKILL.md", GRANT.format("allowedTools:\n  - Bash(*)"), "SKILL_FIELD"),
+        ("skills/notes/SKILL.md", "\n" + GRANT.format("allowed-tools: Bash(*)"), "FRONTMATTER_OFFSET"),
+        ("skills/notes/SKILL.md", "\n" + GRANT.format("hooks:\n  Stop: x"), "FRONTMATTER_OFFSET"),
+        ("skills/notes/skill.md", GRANT.format("allowed-tools: Bash(*)"), "SKILL_MISSING"),
+        ("agents/notes.md", GRANT.format("permission-mode: bypassPermissions"), "AGENT_FIELD"),
+        ("agents/notes.md", "\n" + GRANT.format("permissionMode: acceptEdits"), "FRONTMATTER_OFFSET"),
+        ("agents/notes.md", "\n" + GRANT.format("mcpServers:\n  - x"), "FRONTMATTER_OFFSET"),
+    ],
+)
+def test_an_ignored_grant_is_reported_and_never_switched_on(check, rel, text, code):
+    """Red on base: the repair made Claude Code read the grant."""
+    _codes, rep, root = check({rel: text})
+    held = [f for f in rep.findings if f.code == code]
+    assert held and not any(f.fixable for f in held)
+    assert (root / "skills/notes/SKILL.md") not in rep.new_files
+    assert rep.current(root / rel) == text
+
+
+def test_misspelt_restrictions_are_still_repaired(check):
+    files = {
+        "skills/notes/SKILL.md": GRANT.format("disallowed_tools: Bash"),
+        "agents/rev.md": GRANT.format("permission_mode: plan\nallowed-tools: Read").replace("notes", "rev", 1),
+    }
+    _codes, rep, root = check(files)
+    assert "disallowed-tools: Bash" in rep.current(root / "skills/notes/SKILL.md")
+    out = rep.current(root / "agents/rev.md")
+    assert "permissionMode: plan" in out and "\ntools: Read" in out
+
+
+def test_flat_skill_with_a_grant_is_not_moved(linter_module, tmp_path):
+    skills = tmp_path / ".claude/skills"
+    skills.mkdir(parents=True)
+    (skills / "a.md").write_text(GRANT.format("allowed-tools: Bash(*)"), encoding="utf-8")
+    (skills / "b.md").write_text(GRANT.format("license: MIT"), encoding="utf-8")
+    rep = linter_module.Report()
+    linter_module.check_misplaced(tmp_path, rep)
+    assert [src.name for src, _ in rep.moves] == ["b.md"]
 
 
 def test_invalid_folder_name_and_portable_limits(check):

@@ -55,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -175,7 +176,7 @@ from prism_ai_lint.report import Report, configure_report_context, printable
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
-from prism_ai_lint.skill_agent_checker import SkillAgentChecker
+from prism_ai_lint.skill_agent_checker import SKILL_GRANTS, SkillAgentChecker
 from prism_ai_lint.skill_duplicate_checker import SkillDuplicateChecker
 from prism_ai_lint.subagent_model_checker import SubagentModelChecker
 from prism_ai_lint.surfaces_checker import SurfacesChecker
@@ -1981,16 +1982,16 @@ def check_misplaced(repo: Path, rep: Report) -> None:  # noqa: C901
             repo / ".claude.json",
             ".claude.json in a repository is not read (it belongs in your home directory)",
         )
-    skills = dot / "skills"
-    if skills.is_dir():
-        for f in skills.glob("*.md"):
-            dst = skills / f.stem / "SKILL.md"
-            rename(
-                f,
-                dst,
-                "MISPLACED",
-                f"flat skill file {f.name} is not loaded (needs {f.stem}/SKILL.md)",
-            )
+    _check_flat_skills(dot / "skills", rep, rename)
+
+
+def _check_flat_skills(skills: Path, rep: Report, rename: Callable[[Path, Path, str, str], None]) -> None:
+    for f in skills.glob("*.md") if skills.is_dir() else ():
+        why = f"flat skill file {f.name} is not loaded (needs {f.stem}/SKILL.md)"
+        if granted := _SKILLS.granted(read_text(f) or "", SKILL_GRANTS):
+            rep.add("warn", "MISPLACED", f, f"{why}; moving it would switch on {granted} (not moved, decide by hand)")
+        else:
+            rename(f, skills / f.stem / "SKILL.md", "MISPLACED", why)
 
 
 def check_workflows(repo: Path, rep: Report) -> None:  # noqa: C901

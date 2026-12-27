@@ -71,7 +71,7 @@ def test_rtk_routing_and_twins(linter_module):
         rewrites=("git",),
         dead=("frob",),
     )
-    assert out["allow"] == ["Bash(rtk git log *)", "Bash(frob *)"]
+    assert out["allow"] == ["Bash(rtk git log *)", "Bash(rtk frob *)"]
     assert out["deny"] == ["Bash(curl *)", "Bash(rtk curl *)"]
     assert codes == {"PERM_RTK", "RTK_DEAD_RULE", "PERM_RTK_TWIN", "PERM_NET_DENY"}
 

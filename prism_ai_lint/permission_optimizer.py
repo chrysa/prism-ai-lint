@@ -20,7 +20,7 @@ TWINS_SHOWN = 4
 
 
 class PermissionOptimizer:
-    """One settings file, one pass. Allow rules are dropped, moved to ask or routed through rtk; deny and ask
+    """One settings file, one pass. Allow rules are dropped, moved to ask or routed through rtk, never made to work; deny and ask
     rules only lose exact duplicates and rules a broader one of the same list covers (never loosen)."""
 
     def __init__(
@@ -150,7 +150,9 @@ class PermissionOptimizer:
                 ask.append(r)
 
     def _route_through_rtk(self) -> None:
-        allow = dedupe([self._unwrap_dead_rtk(r) for r in self.lists["allow"]])
+        allow = self.lists["allow"]
+        for r in allow:
+            self._report_dead_rtk(r)
         wrapped = [self._wrap_supported(r) for r in allow]
         changed = [(a, b) for a, b in zip(allow, wrapped, strict=True) if a != b]
         for a, b in changed:
@@ -163,19 +165,18 @@ class PermissionOptimizer:
         cmd = PermissionRule.command_of(r)
         return PermissionRule.rtk_wrap(r, self.pol["rtk_exempt"]) if cmd is None or self.rtk_rewrites(cmd) else r
 
-    def _unwrap_dead_rtk(self, r: str) -> str:
-        """`Bash(rtk x)` never matches when rtk does not rewrite x: go back to `Bash(x)`."""
+    def _report_dead_rtk(self, r: str) -> None:
+        """`Bash(rtk x)` never matches when rtk does not rewrite x; `Bash(x)` would be a new grant (D-057)."""
         spec = self._spec(r)
         if not r.startswith("Bash(") or not spec.startswith(RTK_PREFIX):
-            return r
+            return
         inner = PermissionRule.trailing_wildcard(spec.removeprefix(RTK_PREFIX))[0]
         first = next(iter(inner.split()), None)
         if first is None or first in self.pol["rtk_exempt"] or not self.rtk_never_rewrites(inner):
-            return r
+            return
         plain = f"Bash({spec.removeprefix(RTK_PREFIX)})"
-        msg = f"allow: {r!r} never matches (rtk does not rewrite {first!r}); rewritten as {plain!r}"
-        self._add("warn", "RTK_DEAD_RULE", msg, True)
-        return plain
+        msg = f"allow: {r!r} never matches (rtk does not rewrite {first!r}); {plain!r} would grant it (not changed)"
+        self._add("warn", "RTK_DEAD_RULE", msg)
 
     def _drop_readonly(self) -> None:
         redundant = [
