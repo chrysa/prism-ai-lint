@@ -73,15 +73,16 @@ A PreToolUse hook that **blocks** (exit 2 + reason) any Edit/Write/Bash that wou
 
 - loosen settings / `.mcp.json` / plugin / marketplace / hooks / workflow files
   (`settings_violations`, `mcp_violations`, workflow risk patterns);
-- loosen the frontmatter of a skill, command or subagent (project folder, or the user folder wherever
-  `CLAUDE_CONFIG_DIR` puts it): a tool added to `allowed-tools` or `tools`, `tools` removed, a disallowed tool removed,
+- loosen the frontmatter of a skill, command or subagent (project folder, the user folder wherever
+  `CLAUDE_CONFIG_DIR` puts it, the real path of an entry linked from one of them, or a plugin source folder): a tool added to `allowed-tools` or `tools`, `tools` removed, a disallowed tool removed,
   a mode that skips prompts, `plan` or `dontAsk` left, `memory`, hooks or MCP servers added or changed, a new injected
   shell command. Lists, folded and quoted values, comments and repeated keys are read; any change to a block in another
   form is blocked. Moving `---` to line 1 counts as adding every grant of the block, and moving it away as removing
   every restriction, because Claude Code reads it on line 1 only;
 - edit a guarded file with an `old_string` that is not in it as written (line endings, quotes), or make it larger than
   1 MB: the result cannot be judged;
-- write with a shell command that names the user config folder, its skills, agents or commands, or runs from there;
+- write with a shell command that names the user config folder, its skills, agents or commands, or runs from there (running a script of a skill is
+  allowed, as long as the rest of the command does not name them);
 - add attribution;
 - edit a protected path;
 - turn valid strict-JSON config into something looser or invalid.
