@@ -422,6 +422,103 @@ def test_guard_covers_the_real_path_of_a_linked_config_folder(linter_module, tmp
     assert found == ["permissionMode loosened"]
 
 
+@pytest.fixture
+def linked(tmp_path, monkeypatch):
+    """A user skill, a user agent and a project skill that are symlinks into another repository."""
+    root = tmp_path.resolve()
+    for rel in ("repo/skills/a", "repo/skills/b", "repo/agents", "cfg/skills", "cfg/agents", "app/.claude/skills"):
+        (root / rel).mkdir(parents=True)
+    (root / "repo/agents/x.md").write_text(_frontmatter(), encoding="utf-8")
+    try:
+        (root / "cfg/skills/a").symlink_to(root / "repo/skills/a", target_is_directory=True)
+        (root / "app/.claude/skills/b").symlink_to(root / "repo/skills/b", target_is_directory=True)
+        (root / "cfg/agents/x.md").symlink_to(root / "repo/agents/x.md")
+    except OSError:
+        pytest.skip("symlinks are not available")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root / "cfg"))
+    return root
+
+
+@pytest.mark.parametrize(
+    ("rel", "blocked"),
+    [
+        ("repo/skills/a/SKILL.md", True),
+        ("repo/skills/b/SKILL.md", True),
+        ("repo/agents/x.md", True),
+        ("repo/agents/unlinked.md", False),
+        ("repo/docs/a.md", False),
+    ],
+)
+def test_guard_judges_linked_assets_by_their_real_path(linter_module, linked, rel, blocked):
+    """Red on base: the real path of a linked skill or agent is outside every config folder."""
+    call = {"file_path": str(linked / rel), "content": _frontmatter("allowed-tools: Bash(*)")}
+    reason = linter_module._guard_checker().guard_check(
+        {"tool_name": "Write", "cwd": str(linked / "app"), "tool_input": call}
+    )
+    assert bool(reason) is blocked
+
+
+def test_guard_judges_plugin_sources(linter_module, tmp_path):
+    """Red on base: a plugin repository keeps its agents outside .claude."""
+    (tmp_path / "plug/.claude-plugin").mkdir(parents=True)
+    grants = _frontmatter("permissionMode: auto")
+    for rel, blocked in (("plug/agents/x.md", True), ("other/agents/x.md", False), ("plug/docs/x.md", False)):
+        call = {"file_path": str(tmp_path / rel), "content": grants}
+        data = {"tool_name": "Write", "cwd": str(tmp_path), "tool_input": call}
+        assert bool(linter_module._guard_checker().guard_check(data)) is blocked, rel
+
+
+def test_guard_shell_access_to_plugin_sources(linter_module, tmp_path):
+    (tmp_path / "plug/.claude-plugin").mkdir(parents=True)
+    (tmp_path / "plug/agents").mkdir()
+    for command, cwd, blocked in (
+        ("echo x > plug/agents/x.md", tmp_path, True),
+        ("echo x > x.md", tmp_path / "plug/agents", True),
+        ("echo x > README.md", tmp_path / "plug", False),
+    ):
+        data = {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}
+        assert bool(linter_module._guard_checker().guard_check(data)) is blocked, command
+
+
+def test_guard_follows_nested_links_and_linked_folders(linter_module, linked):
+    """Red on base: only the direct entries of a config folder were read."""
+    (linked / "repo/deep").mkdir()
+    (linked / "repo/deep/SKILL.md").write_text(_frontmatter(), encoding="utf-8")
+    (linked / "cfg/skills/group/one").mkdir(parents=True)
+    (linked / "cfg/skills/group/one/SKILL.md").symlink_to(linked / "repo/deep/SKILL.md")
+    (linked / "repo/team").mkdir()
+    (linked / "app/.claude/agents").symlink_to(linked / "repo/team", target_is_directory=True)
+    for rel in ("repo/deep/SKILL.md", "repo/team/new.md"):
+        call = {"file_path": str(linked / rel), "content": _frontmatter("permissionMode: auto")}
+        data = {"tool_name": "Write", "cwd": str(linked / "app"), "tool_input": call}
+        assert linter_module._guard_checker().guard_check(data), rel
+
+
+def test_guard_shell_access_to_linked_assets(linter_module, linked):
+    guard = linter_module._guard_checker()
+    for command, blocked in (
+        (f"echo x > {linked}/repo/agents/x.md", True),
+        (f"python3 {linked}/cfg/skills/a/run.py --out result.txt", False),
+        (f"python3 {linked}/repo/skills/a/run.py", False),
+        (f"python3 {linked}/cfg/skills/a/run.py {linked}/cfg/agents/x.md", True),
+        (f"python3 {linked}/cfg/skills/a/run.py > {linked}/cfg/agents/x.md", True),
+        (f"python3 -c 'open(\"{linked}/cfg/agents/x.md\")'", True),
+        (f"cat {linked}/repo/agents/x.md", False),
+        (f"cd {linked}/repo && echo x > agents/x.md", True),
+        (f"cd {linked} && cd repo/agents; echo x > x.md", True),
+        (f"cp a.md {linked}/repo/agents", True),
+        (f"sed -i s/a/b/ {linked}/repo/agents/*.md", True),
+        ("echo x > ../repo/skills/a/SKILL.md", True),
+        ("echo x > ../repo/docs/a.md", False),
+        (f"echo x > {linked}/repo/skills/a/data.json", False),
+        (f"git -C {linked}/repo log > out.txt", False),
+        (f"python3 a.py${{IFS}}{linked}/cfg/agents/x.py", True),
+        (f"python3 {linked}/cfg/skills/a/{{run.py,../../agents/x.py}}", True),
+    ):
+        data = {"tool_name": "Bash", "cwd": str(linked / "app"), "tool_input": {"command": command}}
+        assert bool(guard.guard_check(data)) is blocked, command
+
+
 def test_guard_covers_a_custom_config_folder(linter_module, tmp_path, monkeypatch):
     """Red on base: only folders named .claude were read."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))

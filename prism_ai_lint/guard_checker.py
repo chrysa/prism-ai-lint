@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from prism_ai_lint._reference import CODEX_PERMISSION_PROFILES, CODEX_SANDBOX_MODES
+from prism_ai_lint.asset_links import AssetLinks
 from prism_ai_lint.codex_layer import CodexLayer
 from prism_ai_lint.codex_patch import CodexPatch
 from prism_ai_lint.codex_rules import CodexRules
@@ -25,6 +26,10 @@ from prism_ai_lint.rules_parse_error import RulesParseError
 GUARD_MARKER = "--guard"
 MAX_GUARDED_BYTES = 1_000_000  # larger (or non-regular) targets are not read: guarded ones are blocked
 _UNKNOWN = object()  # a file whose text after a patch section cannot be rebuilt
+# Runs one script file: naming the script is not a write to its folder.
+SCRIPT_RUN = re.compile(
+    r"\s*(?:python[\d.]*|bash|sh|node)\s+([\"']?)(?:~/|\$HOME/|\$\{HOME\}/)?[\w./@+,:%-]+\.(?:py|sh|m?js)\1(?=\s|$)"
+)
 SHELL_INJECTION = re.compile(r"(?s:```!.*?(?:```|\Z))|!`[^`\n]*`?")  # commands a skill runs when it is loaded
 GUARD_DEADLINE = 20  # seconds; below the 30 s hook timeout, after which Codex and Claude Code let the call through
 PATCH_PROGRAM = re.compile(r"\b(apply_?patch|apply-patch|codex-run-as-apply-patch)\b", re.I)
@@ -134,6 +139,7 @@ class GuardChecker:
         self.split_rule = split_rule
         self.read_text = read_text
         self.config_dir = config_dir
+        self._links = AssetLinks([])
         self.lenient_json = lenient_json
         self._attribution_patterns = attribution_patterns
         self.tomllib = toml_parser
@@ -404,6 +410,7 @@ class GuardChecker:
         tool = data.get("tool_name", "")
         ti = data.get("tool_input") or {}
         cwd = Path(data.get("cwd") or os.getcwd())
+        self._links = AssetLinks([self.config_dir(), *(p / ".claude" for p in (cwd, *cwd.parents))])
         if tool in ("Bash", "PowerShell", "Monitor"):
             return self._command_reason(str(ti.get("command", "")), cwd)
         if tool == "apply_patch":  # Codex file edits (also matched as Edit/Write by Codex hooks)
@@ -946,7 +953,10 @@ class GuardChecker:
         names = homes | {
             f"{t}{h.removeprefix(user)}" for h in homes if h.startswith(f"{user}/") for t in ("~", "$home")
         }
-        text = cmd.casefold().replace("${home}", "$home").replace("\\", "/")
+        rest = cmd[run.end() :] if (run := SCRIPT_RUN.match(cmd)) else cmd
+        if self._links.named_in(rest, cwd or Path(os.getcwd())):
+            return True
+        text = rest.casefold().replace("${home}", "$home").replace("\\", "/")
         text = re.sub(r"/(?:\./|/)+", "/", text)
         named = "|".join(map(re.escape, sorted(names)))
         inside = any(c.startswith(f"{h}/") for h in homes for c in here)
@@ -961,7 +971,9 @@ class GuardChecker:
 
     def _has_judged_frontmatter(self, path: Path) -> bool:
         where = path.as_posix().casefold()
-        return where.endswith(".md") and any(folder in where for folder in self._frontmatter_folders())
+        return where.endswith(".md") and (
+            any(folder in where for folder in self._frontmatter_folders()) or self._links.covers(path)
+        )
 
     def _workflow_violations(self, old: str, new: str) -> list[str]:
         risky = [
