@@ -52,14 +52,12 @@ import os
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import time
 from importlib import import_module
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 # The --guard hook runs this file as a script (`python …/prism_ai_lint/_engine.py --guard`), so the
 # package root is not on sys.path; a failed import would exit 1, which Claude Code treats as
@@ -83,7 +81,6 @@ from prism_ai_lint._markup import (
     yaml_scalar,
 )
 from prism_ai_lint._reference import (
-    ABS_ROOTS,
     AGENT_FIELDS,
     AGENTS_SKELETON,
     ATTRIBUTION_PATTERNS,
@@ -103,21 +100,15 @@ from prism_ai_lint._reference import (
     MISNAMED_SETTINGS_KEYS,
     MODEL_SNAPSHOT,
     NO_MATCHER_EVENTS,
-    PATH_TOOL_REMAP,
-    PERMISSION_MODES,
     PRE_COMPACT_HOOK,
-    PRIMARY_PARAMS,
     PROJECT_DEAD_KEYS,
-    READONLY_BUILTINS,
     REFERENCE_SOURCES,
     REMOVED_SETTINGS_KEYS,
-    RULE_ONLY_TOOLS,
     SECRET_REDACT_RE,
     SECRETS_GITIGNORE,
     SECRETS_GITIGNORE_HEADER,
     SESSION_CONTEXT_HOOK,
     SKILL_FIELDS,
-    SPECIFIER_TOOLS,
     _is_attribution,
     model_status,
     safe_model,
@@ -133,6 +124,7 @@ from prism_ai_lint._runtime import (
     git,
     is_ignored,
     is_tracked,
+    json_section,
     lenient_json,
     log,
     read_text,
@@ -142,6 +134,7 @@ from prism_ai_lint.agent_aligner import AgentAligner
 from prism_ai_lint.agent_contract import AgentContract
 from prism_ai_lint.agent_converter import ADAPTERS, ECOSYSTEMS, AgentConverter, canonical
 from prism_ai_lint.ape_hook_checker import ApeHookChecker
+from prism_ai_lint.api_key_scanner import ApiKeyScanner
 from prism_ai_lint.claude_files_checker import DESIGN_CONTRACTS, ClaudeFilesChecker
 from prism_ai_lint.codex_checker import CodexChecker
 from prism_ai_lint.codex_layer import CodexLayer
@@ -156,6 +149,7 @@ from prism_ai_lint.desktop_checker import DesktopChecker
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
 from prism_ai_lint.finding import Finding
+from prism_ai_lint.fix_applier import FixApplier
 from prism_ai_lint.guard_checker import BASH_WRITE_HINT as BASH_WRITE_HINT
 from prism_ai_lint.guard_checker import CONFIG_HINT as CONFIG_HINT
 from prism_ai_lint.guard_checker import GUARD_MARKER as GUARD_MARKER
@@ -170,6 +164,8 @@ from prism_ai_lint.mcp_checker import McpChecker
 from prism_ai_lint.mod_checker import ModChecker
 from prism_ai_lint.other_tools_checker import OtherToolsChecker
 from prism_ai_lint.pdf_checker import PdfChecker
+from prism_ai_lint.permission_optimizer import PermissionOptimizer
+from prism_ai_lint.permission_rule import PermissionRule
 from prism_ai_lint.permission_rules_checker import PermissionRulesChecker
 from prism_ai_lint.plugin_registry import PluginRegistry
 from prism_ai_lint.plugin_trust import PluginTrust
@@ -190,6 +186,7 @@ from prism_ai_lint.tui_app import TuiApp
 from prism_ai_lint.tui_services import TuiServices
 from prism_ai_lint.usage_analyzer import UsageAnalyzer
 from prism_ai_lint.usage_report import UsageReport
+from prism_ai_lint.write_scope import WriteScope
 
 yaml: Any
 try:
@@ -1106,225 +1103,12 @@ def detect_cli_version() -> tuple[int, ...] | None:
 # Permission rules
 # --------------------------------------------------------------------------- #
 
-RULE_RE = re.compile(r"^(?P<tool>[A-Za-z_*][\w*-]*)(?:\((?P<spec>.*)\))?$", re.S)
-LOOSE_RE = re.compile(r"^([A-Za-z_*][\w*-]*)\s*(?:\((.*?)(\))?|:\s*(.+)|\s+(.+))?$", re.S)
-SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
-_TOOL_CASE = {t.lower(): t for t in KNOWN_TOOLS | RULE_ONLY_TOOLS | set(LEGACY_TOOLS)}
-
-
-def split_rule(rule: str) -> tuple[str, str | None] | None:
-    m = RULE_RE.match(rule.strip()) if isinstance(rule, str) else None
-    return (m.group("tool"), m.group("spec")) if m else None
-
-
-def trailing_wildcard(spec: str) -> tuple[str, str | None]:
-    """(prefix, kind) where kind is 'space' (' *'), 'colon' (':*'), 'glued' ('x*') or None."""
-    s = spec.strip()
-    if s.endswith(":*"):
-        return s[:-2].rstrip(), "colon"
-    if s.endswith(" *"):
-        return s[:-2].rstrip(), "space"
-    if s.endswith("*") and "*" not in s[:-1]:
-        return s[:-1], "glued"
-    return s, None
-
-
-def covers(a: str, b: str) -> bool:  # noqa: PLR0911
-    """True if rule a matches everything rule b matches (a != b)."""
-    if a == b:
-        return False
-    pa, pb = split_rule(a), split_rule(b)
-    if not pa or not pb:
-        return False
-    ta, sa = pa
-    tb, sb = pb
-    if ta.startswith("mcp__") and tb.startswith("mcp__") and sa is None and sb is None:
-        base = ta[:-1] if ta.endswith("*") else ta + "__"
-        return tb.startswith(base) and ta.count("__") <= 2  # noqa: PLR2004
-    if ta != tb:
-        return False
-    if sa is None or sa.strip() in ("*", ":*"):
-        return True
-    if sb is None or ta not in SHELL_TOOLS:
-        return False
-    prefix_a, kind_a = trailing_wildcard(sa)
-    if kind_a is None or "*" in prefix_a:
-        return False
-    prefix_b, _ = trailing_wildcard(sb)
-    if kind_a == "glued":
-        return prefix_b.startswith(prefix_a)
-    return prefix_b == prefix_a or prefix_b.startswith(prefix_a + " ")
-
-
-def command_of(rule: str) -> str | None:
-    """Command prefix of a Bash/PowerShell rule, without rtk and trailing wildcard."""
-    parsed = split_rule(rule)
-    if not parsed or parsed[0] not in SHELL_TOOLS or not parsed[1]:
-        return None
-    cmd, _ = trailing_wildcard(parsed[1])
-    return cmd[4:] if cmd.startswith("rtk ") else cmd
-
-
-def matches_prefix(rule: str, prefixes: list[str]) -> str | None:
-    cmd = command_of(rule)
-    if cmd is None:
-        return None
-    for p in prefixes:
-        if cmd == p or cmd.startswith(p + " ") or cmd.startswith(p + ":"):
-            return p
-    return None
-
-
-def rtk_wrap(rule: str, exempt: list[str]) -> str:
-    parsed = split_rule(rule)
-    if not parsed or parsed[0] != "Bash" or not parsed[1]:
-        return rule
-    spec = parsed[1].strip()
-    first = re.split(r"[\s:]", spec, maxsplit=1)[0]
-    if not first or first in exempt or first.startswith("*") or spec.startswith("rtk "):
-        return rule
-    return f"Bash(rtk {spec})"
-
-
-def rtk_twin(rule: str, exempt: list[str]) -> str | None:
-    parsed = split_rule(rule)
-    if not parsed or parsed[0] != "Bash" or not parsed[1]:
-        return None
-    spec = parsed[1].strip()
-    if spec.startswith("rtk "):
-        return f"Bash({spec[4:]})"
-    first = re.split(r"[\s:]", spec, maxsplit=1)[0]
-    if not first or first in exempt or first.startswith("*"):
-        return None
-    # A path is not a command (e.g. "Bash(~/.ssh/**)", a Read rule written as Bash): rtk cannot prefix it.
-    if first.startswith(("~", ".", "/")) or "/" in first:
-        return None
-    return f"Bash(rtk {spec})"
-
-
-def repair_rule(rule: Any, key: str, scope: str, path: Path, rep: Report, policy: dict) -> str | None:  # noqa: C901, PLR0912, PLR0915
-    """Normalize one rule; report each repair. Returns the new rule or None to drop it."""
-
-    def note(level: str, code: str, msg: str, fixable: bool = True) -> None:
-        rep.add(level, code, path, f"{key}: {msg}", fixable)
-        log(2, f"{key}: {msg}", 2)
-
-    if not isinstance(rule, str) or not rule.strip():
-        note("error", "PERM_SYNTAX", f"non-string or empty rule {rule!r} (dropped)")
-        return None
-    r = rule.strip()
-
-    # 1. loose syntax: "Tool: spec", "Tool spec", "tool(...)", unbalanced parenthesis
-    m = LOOSE_RE.match(r)
-    if not m:
-        note("error", "PERM_SYNTAX", f"invalid rule {r!r} (dropped)")
-        return None
-    tool, spec_p, closed, spec_colon, spec_space = m.groups()
-    if spec_p is not None and closed is None and not spec_p.strip():
-        note("error", "PERM_SYNTAX", f"{r!r} has an unbalanced parenthesis; intent unknown (dropped)")
-        return None
-    spec = spec_p if spec_p is not None else (spec_colon or spec_space)
-    if not tool.startswith("mcp__") and "*" not in tool:
-        tool = _TOOL_CASE.get(tool.lower(), tool)
-    fixed = tool if spec is None else f"{tool}({spec.strip()})"
-    if fixed != r:
-        note("warn", "PERM_SYNTAX", f"{r!r} rewritten as {fixed!r}")
-    r = fixed
-    tool, spec = split_rule(r) or (tool, spec)
-
-    # 2. legacy tool names
-    if tool in LEGACY_TOOLS and not (tool == "MultiEdit" and spec):
-        new_tool = LEGACY_TOOLS[tool]
-        new = new_tool if spec is None else f"{new_tool}({spec})"
-        note("warn", "PERM_LEGACY_TOOL", f"{r!r} uses legacy tool {tool!r}; rewritten as {new!r}")
-        r, tool = new, new_tool
-
-    # 3. MCP rules with parentheses are skipped at load
-    if tool.startswith("mcp__") and spec is not None:
-        note("error", "PERM_MCP_PARENS", f"{r!r} is skipped by Claude Code (dropped)")
-        return None
-
-    # 4. parameter rules on a primary field are ignored
-    if spec is not None and (pm := re.match(r"^\s*(\w+)\s*:(.*)$", spec)) and pm.group(1) in PRIMARY_PARAMS:
-        value = pm.group(2).strip()
-        if tool == "WebFetch":
-            host = urlparse(value if "://" in value else "https://" + value).hostname or value
-            new = f"WebFetch(domain:{host})"
-        else:
-            new = f"{tool}({value})" if value else tool
-        note("error", "PERM_PRIMARY_PARAM", f"{r!r} is ignored by Claude Code; rewritten as {new!r}")
-        r, spec = new, (split_rule(new) or (tool, None))[1]
-
-    # 5. path rules on tools whose path rules are never consulted
-    if tool in PATH_TOOL_REMAP and spec:
-        new_tool = PATH_TOOL_REMAP[tool]
-        new = f"{new_tool}({spec})"
-        note("warn", "PERM_PATH_TOOL", f"{r!r} is never consulted; rewritten as {new!r}")
-        r, tool = new, new_tool
-
-    # 6. WebFetch needs domain:
-    if tool == "WebFetch" and spec and not spec.startswith("domain:") and not re.match(r"^\s*\w+\s*:(?!//)", spec):
-        host = urlparse(spec if "://" in spec else "https://" + spec).hostname
-        if host:
-            new = f"WebFetch(domain:{host})"
-            note("warn", "PERM_WEBFETCH", f"{r!r} rewritten as {new!r}")
-            r, spec = new, f"domain:{host}"
-
-    # 7. tools without specifier
-    if (
-        spec is not None
-        and tool in KNOWN_TOOLS
-        and tool not in SPECIFIER_TOOLS
-        and not (key in ("deny", "ask") and re.match(r"^\s*\w+\s*:", spec))
-    ):
-        note("warn", "PERM_NO_SPECIFIER", f"{r!r}: {tool} takes no specifier; rewritten as {tool!r}")
-        r, spec = tool, None
-
-    # 8. ':*' in the middle is a literal colon
-    if tool in SHELL_TOOLS and spec and re.search(r":\*(?=\s*\S)", spec):
-        new_spec = re.sub(r"\s*:\*(?=\s*\S)", " *", spec)
-        new = f"{tool}({new_spec})"
-        note("error", "PERM_COLON_MID", f"{r!r} never matches; rewritten as {new!r}")
-        r, spec = new, new_spec
-
-    # 9. path anchors
-    if tool in ("Read", "Edit") and spec and spec.startswith("/") and not spec.startswith("//"):
-        first = spec.lstrip("/").split("/", 1)[0]
-        if first in ABS_ROOTS:
-            new = f"{tool}(/{spec})"
-            note(
-                "warn",
-                "PERM_ABS_PATH",
-                f"{r!r} anchors at the settings source; rewritten as {new!r}",
-            )
-            r, spec = new, "/" + spec
-        elif scope == "user":
-            note(
-                "info",
-                "PERM_USER_ANCHOR",
-                f"{r!r} resolves under ~/.claude/ in user settings",
-                False,
-            )
-
-    # 10. unknown tools / unanchored globs
-    if "*" in tool:
-        anchored = re.match(r"^mcp__[^*_][^*]*?__", tool)
-        if key == "allow" and not anchored:
-            note("warn", "PERM_UNANCHORED_GLOB", f"{r!r} is skipped for allow rules (dropped)")
-            return None
-    elif not tool.startswith("mcp__") and tool not in KNOWN_TOOLS | RULE_ONLY_TOOLS:
-        note("warn", "PERM_UNKNOWN_TOOL", f"unknown tool {tool!r} in {r!r}", False)
-
-    # 11. trailing wildcard style
-    style = policy["permissions"].get("rule_style", "keep")
-    if tool in SHELL_TOOLS and spec and style in ("space", "colon"):
-        prefix, kind = trailing_wildcard(spec)
-        if kind in ("space", "colon") and kind != style:
-            new = f"{tool}({prefix}{' *' if style == 'space' else ':*'})"
-            note("info", "PERM_STYLE", f"{r!r} -> {new!r} (rule_style={style})")
-            r = new
-    return r
-
+split_rule = PermissionRule.split
+trailing_wildcard = PermissionRule.trailing_wildcard
+covers = PermissionRule.covers
+command_of = PermissionRule.command_of
+rtk_wrap = PermissionRule.rtk_wrap
+rtk_twin = PermissionRule.rtk_twin
 
 _PROMPT_SKIP_KEYS = (
     "skipDangerousModePermissionPrompt",
@@ -1333,229 +1117,8 @@ _PROMPT_SKIP_KEYS = (
 )
 
 
-def optimize_permissions(perms: dict, policy: dict, path: Path, rep: Report, scope: str, sandbox_on: bool) -> dict:  # noqa: C901, PLR0912, PLR0915
-    pol = policy["permissions"]
-    out = copy.deepcopy(perms)
-    lists = {k: list(out.get(k, []) or []) for k in ("allow", "ask", "deny")}
-    log(
-        1,
-        "permissions: "
-        + ", ".join(f"{len(v)} {k}" for k, v in lists.items())
-        + f", mode={out.get('defaultMode', 'default')}",
-        1,
-    )
-
-    for key in lists:
-        repaired = [repair_rule(r, key, scope, path, rep, policy) for r in lists[key]]
-        repaired = [r for r in repaired if r]
-        dup = len(repaired) - len(dedupe(repaired))
-        if dup:
-            rep.add("warn", "PERM_DUPLICATE", path, f"{key}: {dup} duplicate rule(s)", True)
-        lists[key] = dedupe(repaired)
-    allow, ask, deny = lists["allow"], lists["ask"], lists["deny"]
-
-    mode = out.get("defaultMode")
-    if mode in ("bypassPermissions", "auto") and scope == "project":
-        rep.add("warn", "PERM_MODE_DEAD", path, f"defaultMode={mode} has no effect here (removed)", True)
-        out.pop("defaultMode")
-    elif mode and mode not in PERMISSION_MODES:
-        rep.add("warn", "PERM_MODE_UNKNOWN", path, f"defaultMode={mode!r} is not a documented permission mode")
-    elif mode == "bypassPermissions":
-        rep.add(
-            "error",
-            "PERM_BYPASS",
-            path,
-            'defaultMode=bypassPermissions disables every prompt; consider "disableBypassPermissionsMode": "disable"',
-        )
-
-    for r in list(allow):
-        if r in pol["forbidden_allow"]:
-            rep.add(
-                "error",
-                "PERM_TOO_BROAD",
-                path,
-                f"allow: {r!r} grants unrestricted execution (dropped)",
-                True,
-            )
-            log(2, f"allow: drop {r}", 2)
-            allow.remove(r)
-    for r in allow:
-        cmd = command_of(r)
-        if cmd is None:
-            continue
-        parsed = split_rule(r)
-        spec = (parsed[1] if parsed else None) or ""
-        _, kind = trailing_wildcard(spec)
-        via_rtk = spec.startswith("rtk ")
-        runners = [x for x in pol["exec_runners"] if not (via_rtk and x == "env")]
-        if via_rtk:
-            runners += ["proxy", "test", "err", "summary"]  # rtk wrappers that run any command
-        runner = next((x for x in runners if cmd == x), None)
-        if runner and kind:
-            rep.add(
-                "warn",
-                "PERM_EXEC_RUNNER",
-                path,
-                f"allow: {r!r} allows any command run through {runner!r}; list exact inner commands",
-            )
-        tokens = cmd.split()
-        if tokens and (tokens[0].startswith("*") or (len(tokens) >= 2 and "*" in tokens[1])):  # noqa: PLR2004
-            rep.add(
-                "warn",
-                "PERM_WILDCARD_EARLY",
-                path,
-                f"allow: {r!r} has a wildcard before the subcommand",
-            )
-    for r in list(allow):
-        hit = matches_prefix(r, pol["external_action_prefixes"])
-        if hit:
-            rep.add(
-                "warn",
-                "PERM_EXTERNAL_ACTION",
-                path,
-                f"allow: {r!r} is an external action ({hit}); moved to 'ask'",
-                True,
-            )
-            log(2, f"allow -> ask: {r}", 2)
-            allow.remove(r)
-            if r not in ask:
-                ask.append(r)
-
-    if pol["require_rtk"]:
-        unwrapped = []
-        for r in allow:
-            parsed = split_rule(r) or ("", None)
-            spec = parsed[1] or ""
-            if parsed[0] == "Bash" and spec.startswith("rtk "):
-                inner = trailing_wildcard(spec[4:])[0]
-                if (
-                    inner.split()
-                    and inner.split()[0] not in pol["rtk_exempt"]
-                    and rtk_authoritative()
-                    and inner.split()[0] not in RTK_NATIVE
-                    and not rtk_rewrites(inner)
-                ):
-                    plain = f"Bash({spec[4:]})"
-                    rep.add(
-                        "warn",
-                        "RTK_DEAD_RULE",
-                        path,
-                        f"allow: {r!r} never matches (rtk does not rewrite "
-                        f"{inner.split()[0]!r}); rewritten as {plain!r}",
-                        True,
-                    )
-                    unwrapped.append(plain)
-                    continue
-            unwrapped.append(r)
-        allow[:] = dedupe(unwrapped)
-        wrapped = [
-            rtk_wrap(r, pol["rtk_exempt"]) if (c := command_of(r)) is None or rtk_rewrites(c) else r for r in allow
-        ]
-        changed = [(a, b) for a, b in zip(allow, wrapped, strict=True) if a != b]
-        for a, b in changed:
-            log(2, f"rtk: {a} -> {b}", 2)
-        if changed:
-            rep.add(
-                "warn",
-                "PERM_RTK",
-                path,
-                f"allow: {len(changed)} Bash rule(s) not routed through rtk",
-                True,
-            )
-        allow[:] = dedupe(wrapped)
-    else:
-        redundant = [
-            r
-            for r in allow
-            if (c := command_of(r))
-            and c.split()[0] in READONLY_BUILTINS
-            and not ((split_rule(r) or ("", None))[1] or "").startswith("rtk ")
-        ]
-        if redundant:
-            rep.add(
-                "info",
-                "PERM_READONLY",
-                path,
-                "allow: built-in read-only commands need no rule: " + ", ".join(redundant[:5]),
-                True,
-            )
-            allow[:] = [r for r in allow if r not in redundant]
-
-    for r in list(allow):
-        by = next((d for d in deny if d == r or covers(d, r)), None)
-        if by:
-            rep.add(
-                "warn",
-                "PERM_DEAD_ALLOW",
-                path,
-                f"allow: {r!r} can never apply (denied by {by!r}; removed)",
-                True,
-            )
-            allow.remove(r)
-            continue
-        by = next((a for a in ask if covers(a, r)), None)
-        if by:
-            rep.add("info", "PERM_ASK_SHADOW", path, f"allow: {r!r} still prompts because of ask {by!r}")
-
-    for key, rules in (("allow", allow), ("ask", ask), ("deny", deny)):
-        shadowed = [b for b in rules if not b.split("(", 1)[-1].startswith("!") and any(covers(a, b) for a in rules)]
-        if shadowed:
-            rep.add(
-                "info",
-                "PERM_SHADOWED",
-                path,
-                f"{key}: {len(shadowed)} rule(s) covered by broader ones: "
-                + ", ".join(shadowed[:5])
-                + (" ..." if len(shadowed) > 5 else ""),  # noqa: PLR2004
-                True,
-            )
-            for b in shadowed:
-                log(2, f"{key}: drop {b} (covered by {next(a for a in rules if covers(a, b))})", 2)
-            rules[:] = [r for r in rules if r not in shadowed]
-
-    if scope == "project" and path.name == "settings.json":
-        missing = [d for d in pol["required_deny"] if d not in deny]
-        if missing:
-            rep.add(
-                "warn",
-                "PERM_MISSING_DENY",
-                path,
-                "deny: sensitive paths not protected: " + ", ".join(missing),
-                True,
-            )
-            positive = [d for d in missing if "(!" not in d]
-            negative = [d for d in missing if "(!" in d]
-            first_neg = next((i for i, d in enumerate(deny) if "(!" in d), len(deny))
-            deny[first_neg:first_neg] = positive
-            deny.extend(negative)
-
-    if pol["require_rtk"] and pol.get("rtk_twin_deny", True):
-        for key, rules in (("deny", deny), ("ask", ask)):
-            twins = [t for r in rules if (t := rtk_twin(r, pol["rtk_exempt"])) and t not in rules]
-            if twins:
-                rep.add(
-                    "warn",
-                    "PERM_RTK_TWIN",
-                    path,
-                    f"{key}: add rtk/non-rtk twins: " + ", ".join(twins[:4]) + (" ..." if len(twins) > 4 else ""),  # noqa: PLR2004
-                    True,
-                )
-                rules.extend(dedupe(twins))
-
-    if not sandbox_on and any(command_of(d) in ("curl", "wget") for d in deny):
-        rep.add(
-            "info",
-            "PERM_NET_DENY",
-            path,
-            "deny rules on curl/wget are not a network boundary; enable sandbox.network.allowedDomains",
-        )
-
-    for key, rules in (("allow", allow), ("ask", ask), ("deny", deny)):
-        if rules:
-            out[key] = rules
-        else:
-            out.pop(key, None)
-    return out
+def optimize_permissions(perms: dict, policy: dict, path: Path, rep: Report, scope: str, sandbox_on: bool) -> dict:
+    return PermissionOptimizer(policy, path, rep, scope, rtk_rewrites, rtk_never_rewrites).optimize(perms, sandbox_on)
 
 
 _SECRETS = InlineSecretScanner()
@@ -1677,7 +1240,7 @@ def check_settings(path: Path, base: Path, scope: str, policy: dict, rep: Report
     sandbox_on = isinstance(new.get("sandbox"), dict) and bool(new["sandbox"].get("enabled"))
     if isinstance(new.get("permissions"), dict):
         rep.stats["permission rules"] = rep.stats.get("permission rules", 0) + sum(
-            len(new["permissions"].get(k) or []) for k in ("allow", "ask", "deny")
+            len(rules) for k in ("allow", "ask", "deny") if isinstance(rules := new["permissions"].get(k), list)
         )
         new["permissions"] = optimize_permissions(new["permissions"], policy, path, rep, scope, sandbox_on)
         if not new["permissions"]:
@@ -1807,30 +1370,8 @@ PLUGIN_KNOWN_KEYS = {
 }
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[\w.]+)?(?:\+[\w.]+)?$")
 KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-ANTHROPIC_KEY_RE = re.compile(r"sk-ant-(?:api|admin|oat)\d{2}-[A-Za-z0-9_-]{20,}")
-# A match is a real leak only if it looks random. Doc examples and CI fixtures use
-# obvious placeholders (XXXX, sequential ABCDEFGHIJ / 1234567890, the words
-# example/fake/test/redacted) or carry an explicit `claude-secret-ok` allow marker.
-SECRET_PLACEHOLDER_RE = re.compile(
-    r"XXXX|ABCDEFGHIJ|0123456789|1234567890|example|fake|dummy|redact|placeholder|your[-_]?key|test[-_]?key",
-    re.I,
-)
-
-
-def _looks_like_placeholder(line: str, match: str) -> bool:
-    if "claude-secret-ok" in line:  # explicit reviewer allow marker on the line
-        return True
-    return bool(SECRET_PLACEHOLDER_RE.search(match) or SECRET_PLACEHOLDER_RE.search(line))
-
-
-def find_real_key(text: str) -> str | None:
-    """The first Anthropic-key match that is not a placeholder / allow-marked, or None."""
-    for line in text.splitlines():
-        for m in ANTHROPIC_KEY_RE.finditer(line):
-            if not _looks_like_placeholder(line, m.group(0)):
-                return m.group(0)
-    return None
-
+find_real_key = ApiKeyScanner.find
+check_repo_secrets = ApiKeyScanner.check_repo
 
 HELPER_STRING_KEYS = ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper")
 HELPER_OBJECT_KEYS = ("statusLine", "subagentStatusLine", "fileSuggestion")
@@ -2507,33 +2048,6 @@ def check_workflows(repo: Path, rep: Report) -> None:  # noqa: C901
             )
 
 
-def check_repo_secrets(repo: Path, rep: Report) -> None:
-    skip = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__", ".cache"}
-    for dirpath, dirnames, filenames in os.walk(repo):
-        dirnames[:] = [
-            d for d in dirnames if d not in skip and not (d == "worktrees" and Path(dirpath).name == ".claude")
-        ]
-        for fn in filenames:
-            p = Path(dirpath) / fn
-            try:
-                if p.stat().st_size > 1_000_000:  # noqa: PLR2004
-                    continue
-            except OSError:
-                continue
-            text = read_text(p)
-            if text and find_real_key(text):
-                rel = str(p.relative_to(repo))
-                tracked = (repo / ".git").exists() and is_tracked(repo, rel)
-                ignored = (repo / ".git").exists() and is_ignored(repo, rel)
-                level = "error" if tracked or not ignored else "warn"
-                rep.add(
-                    level,
-                    "API_KEY_LEAK",
-                    p,
-                    "Anthropic API key in file" + (" (committed: rotate it)" if tracked else ""),
-                )
-
-
 def check_user_extras(rep: Report) -> None:  # noqa: C901, PLR0912
     home = Path.home()
     for rc in (
@@ -2864,6 +2378,11 @@ def rtk_authoritative() -> bool:
     return bool(RTK["rewrite_cli"] or RTK["help_commands"])
 
 
+def rtk_never_rewrites(cmd: str) -> bool:
+    """rtk itself says it leaves this command alone (and it is not one of its own subcommands)."""
+    return rtk_authoritative() and cmd.split()[0] not in RTK_NATIVE and not rtk_rewrites(cmd)
+
+
 def rtk_settings_hooks(policy: dict, repos: list[Path]) -> list[tuple[Path, str, str]]:
     """(settings file, matcher, command) for every hook that mentions rtk."""
     found = []
@@ -2877,7 +2396,8 @@ def rtk_settings_hooks(policy: dict, repos: list[Path]) -> list[tuple[Path, str,
             data = lenient_json(raw)[0]
         except (ValueError, RecursionError):
             continue
-        for g in ((data.get("hooks") or {}).get("PreToolUse") or []) if isinstance(data, dict) else []:
+        groups = json_section(data, "hooks").get("PreToolUse") if isinstance(data, dict) else None
+        for g in groups if isinstance(groups, list) else []:
             for h in (g or {}).get("hooks", []) if isinstance(g, dict) else []:
                 cmd = (
                     " ".join([str(h.get("command", "")), *map(str, h.get("args") or [])]) if isinstance(h, dict) else ""
@@ -3364,6 +2884,13 @@ def _sorted_deep(obj: Any) -> Any:
     return obj
 
 
+def _rule_counts(settings: Any) -> dict[str, int]:
+    """Number of allow, ask and deny rules; a missing or malformed list counts as empty."""
+    perms = settings.get("permissions") if isinstance(settings, dict) else None
+    lists = {k: perms.get(k) if isinstance(perms, dict) else None for k in ("allow", "ask", "deny")}
+    return {k: len(v) if isinstance(v, list) else 0 for k, v in lists.items()}
+
+
 def write_json_merged(path: Path, wanted: dict, rep: Report, what: str) -> None:  # noqa: C901, PLR0912
     raw = rep.current(path)
     try:
@@ -3378,10 +2905,12 @@ def write_json_merged(path: Path, wanted: dict, rep: Report, what: str) -> None:
         return
     new = copy.deepcopy(data) if isinstance(data, dict) else {}
     for k, v in wanted.items():
-        if k == "permissions":
+        if isinstance(v, dict) and not isinstance(new.get(k, {}), dict):
+            rep.add("error", "GENERATE", path, f"{what}: {k!r} is not an object; left as is, fix it by hand")
+        elif k == "permissions":
             p = new.setdefault("permissions", {})
             for lst in ("allow", "ask", "deny"):
-                if v.get(lst):
+                if v.get(lst) and isinstance(p.get(lst) or [], list):  # any other shape: PERM_SYNTAX reports it
                     p[lst] = merge_rules(p.get(lst) or [], v[lst])
             for k2, v2 in v.items():
                 if k2 not in ("allow", "ask", "deny"):
@@ -3390,9 +2919,14 @@ def write_json_merged(path: Path, wanted: dict, rep: Report, what: str) -> None:
             hooks = new.setdefault("hooks", {})
             have = _norm_handlers(hooks)
             for event, groups in v.items():
+                if not isinstance(hooks.get(event) or [], list):
+                    msg = f"{what}: hooks.{event} is not a list; left as is, fix it by hand"
+                    rep.add("error", "GENERATE", path, msg)
+                    continue
+                hooks[event] = hooks.get(event) or []
                 for grp in groups:
                     if not (_norm_handlers({event: [grp]}) <= have):
-                        hooks.setdefault(event, []).append(grp)
+                        hooks[event].append(grp)
         elif k == "env":
             new.setdefault("env", {})
             for ek, ev in v.items():
@@ -3410,13 +2944,8 @@ def write_json_merged(path: Path, wanted: dict, rep: Report, what: str) -> None:
     # A file whose keys are already sorted (a json-sorter pre-commit hook) stays sorted: key order carries no meaning.
     if raw is not None and isinstance(data, dict) and json.dumps(data) == json.dumps(_sorted_deep(data)):
         new = _sorted_deep(new)
-    added = []
-    for lst in ("allow", "ask", "deny"):
-        n = len((new.get("permissions") or {}).get(lst) or []) - len(
-            ((data or {}).get("permissions") or {}).get(lst) or []
-        )
-        if n:
-            added.append(f"{n} {lst}")
+    before, after = _rule_counts(data), _rule_counts(new)
+    added = [f"{after[lst] - before[lst]} {lst}" for lst in after if after[lst] != before[lst]]
     detail = f" ({', '.join(added)})" if added else ""
     if raw is None:
         rep.add("info", "GENERATE", path, f"{what} created{detail}", True)
@@ -4052,10 +3581,10 @@ def token_budget(repo: Path | None, user: bool, policy: dict, rep: Report) -> di
             clipped = "\n".join(text.splitlines()[:200])[:25_000]
             parts["memory"].append((mem, est(clipped)))
         servers = {}
-        servers.update(load_json_file(repo / ".mcp.json").get("mcpServers") or {})
+        servers.update(json_section(load_json_file(repo / ".mcp.json"), "mcpServers"))
         cj = load_json_file(Path.home() / ".claude.json")
-        servers.update(cj.get("mcpServers") or {})
-        servers.update(((cj.get("projects") or {}).get(str(repo.resolve())) or {}).get("mcpServers") or {})
+        servers.update(json_section(cj, "mcpServers"))
+        servers.update(json_section(json_section(json_section(cj, "projects"), str(repo.resolve())), "mcpServers"))
         per = policy["tokens"]["mcp_server_estimate"]
         parts["mcp"] = [(Path(f"mcp:{n}"), per) for n in servers]
     parts["listing"] += _skill_listing(roots, rep, policy, frozenset() if user else frozenset({cfg}))
@@ -4163,7 +3692,7 @@ def check_scopes(repo: Path, policy: dict, rep: Report) -> None:
     secret_scopes = scopes.get("secret", ["local"])
     if "project" not in secret_scopes:
         committed = repo / ".claude" / "settings.json"
-        env = (load_json_file(committed).get("env") or {}) if committed.is_file() else {}
+        env = json_section(load_json_file(committed), "env")
         for key, val in env.items():
             if isinstance(val, str) and re.search(r"(key|token|secret|password|pat)\b", key, re.I) and val:
                 rep.add(
@@ -4223,7 +3752,7 @@ def readonly_mechanical_agents(claude_dirs: list[Path]) -> list[Path]:
 
 def check_token_levers(repo: Path, policy: dict, rep: Report, stack: dict | None = None) -> None:  # noqa: C901, PLR0912
     if policy["tokens"]["prefer_cli_over_mcp"]:
-        servers = load_json_file(repo / ".mcp.json").get("mcpServers") or {}
+        servers = json_section(load_json_file(repo / ".mcp.json"), "mcpServers")
         for name, cli in (
             ("github", "gh"),
             ("sentry", "sentry-cli"),
@@ -4242,7 +3771,7 @@ def check_token_levers(repo: Path, policy: dict, rep: Report, stack: dict | None
         if servers:
             env_all = {}
             for f in (config_dir() / "settings.json", repo / ".claude" / "settings.json"):
-                env_all.update(load_json_file(f).get("env") or {})
+                env_all.update(json_section(load_json_file(f), "env"))
             if "MAX_MCP_OUTPUT_TOKENS" not in env_all and "MAX_MCP_OUTPUT_TOKENS" not in os.environ:
                 rep.add(
                     "info",
@@ -4309,7 +3838,7 @@ def check_token_levers(repo: Path, policy: dict, rep: Report, stack: dict | None
     typed = stack["python"] or bool(stack["pm"])
     enabled = []
     for f in (config_dir() / "settings.json", repo / ".claude" / "settings.json"):
-        enabled += list(load_json_file(f).get("enabledPlugins") or {})
+        enabled += list(json_section(load_json_file(f), "enabledPlugins"))
     if typed and not any(re.search(r"lsp|pyright|typescript|pylsp|basedpyright|vtsls|gopls", p, re.I) for p in enabled):
         rep.add(
             "info",
@@ -6226,19 +5755,14 @@ def detect_commands(repo: Path) -> str:
     return "\n".join(cmds) or "<!-- Build, run, test and lint commands, one per line. -->"
 
 
-def _is_within(path: Path, root: Path) -> bool:
-    """True if path is inside root (both resolved), so a scan never writes outside it."""
-    try:
-        return path.resolve().is_relative_to(root.resolve())
-    except (OSError, ValueError):
-        return False
+_is_within = WriteScope.is_within
 
 
 def _settings_hook_scripts(settings_path: Path, base: Path) -> list[tuple[str, Path]]:
     """(event, resolved script path) for every command hook in a settings file."""
     data = load_json_file(settings_path)
     out: list[tuple[str, Path]] = []
-    for event, groups in (data.get("hooks") or {}).items():
+    for event, groups in json_section(data, "hooks").items():
         for group in groups if isinstance(groups, list) else []:
             for h in (group.get("hooks") or []) if isinstance(group, dict) else []:
                 if not isinstance(h, dict) or h.get("type") not in (None, "command"):
@@ -6692,148 +6216,16 @@ def write_run_log(
         log(2, f"run log skipped: {e}")
 
 
-BACKUP_DIR_MODE = 0o700  # backups may hold secrets copied from the scanned config: owner only (SEC-07)
-
-
-def backup(paths: list[Path]) -> Path:
-    root = Path(os.path.expanduser(f"~/.cache/prism-ai-lint/{dt.datetime.now():%Y%m%dT%H%M%S%f}"))
-    root.mkdir(parents=True, exist_ok=True)
-    root.chmod(BACKUP_DIR_MODE)  # mkdir's mode is masked by the umask; chmod is not
-    for p in paths:
-        if p.exists():
-            dest = root / str(p.resolve()).lstrip("/")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(p, dest)
-    return root
-
-
-def write_roots(repos: list[Path]) -> list[Path]:
-    """Folders a --fix run may write into: the scanned repositories, the Claude Code
-    config dir and the Codex home (FIXER_POLICY: writes stay in the scanned scope)."""
-    return [*repos, config_dir(), CodexLayer.home()]
-
-
-def _outside_roots(path: Path, roots: list[Path]) -> str | None:
-    """A refusal reason when path, symlinks followed, lands outside every root (SEC-01)."""
-    if any(_is_within(path, r) for r in roots):
-        return None
-    try:
-        real = path.resolve()
-    except (OSError, RuntimeError):
-        return "cannot resolve the path (symlink loop?); not written"
-    return f"resolves to {real}, outside the scanned folders; not written"
-
-
-def ensure_in_scope(*paths: Path) -> None:
-    """Raise OSError when an interactive write (-i, TUI) would land outside the run's write roots (D-051).
-    Unset roots (a direct library call) are not checked, as before."""
-    if state.write_roots is None:
-        return
-    for path in paths:
-        if why := _outside_roots(path, list(state.write_roots)):
-            raise OSError(f"{path}: {why}")
-
-
-def _refused(
-    what: str, paths: tuple[Path, ...], roots: list[Path], failures: list[tuple[str, str]], old: str | None = None
-) -> bool:
-    """Record why paths[0] must not be touched and return True, else False: one of paths leaves
-    the roots (SEC-01), or, for an edit (old given), the file changed since the scan (SEC-02)."""
-    why = next((r for p in paths if (r := _outside_roots(p, roots))), None)
-    if why is None and old is not None:
-        current = read_text(paths[0])
-        if current is None and paths[0].exists():
-            why = "the file can not be read back (too large or not a regular file); left untouched"
-        elif (current or "") != old:
-            why = "the file changed since the scan; left untouched"
-    if why is None:
-        return False
-    failures.append((str(paths[0]), f"{what} refused: {why}"))
-    return True
-
-
-def _apply_moves(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
-    for src, dst in rep.moves:
-        if _refused("move", (src, dst), roots, failures):
-            continue
-        try:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.exists():
-                raise OSError(f"{dst} already exists")
-            os.replace(src, dst)
-            applied.append(f"moved {src} -> {dst}")
-        except OSError as e:
-            failures.append((str(src), f"move failed: {e}"))
-
-
-def _apply_chmods(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
-    for p in rep.chmods:
-        if _refused("chmod", (p,), roots, failures):
-            continue
-        try:
-            p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-            applied.append(f"chmod+x {p}")
-        except OSError as e:
-            failures.append((str(p), f"chmod failed: {e}"))
-
-
-def _apply_edits(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
-    for p, (old, new) in rep.edits.items():
-        if _refused("write", (p,), roots, failures, old):
-            continue
-        try:
-            p.write_text(new, encoding="utf-8")
-            if read_text(p) != new:
-                raise OSError("content not persisted (read-only mount or generated file?)")
-            applied.append(f"updated {p}")
-            CHANGE_LOG.append((str(p), old, new))
-            log(1, f"wrote {p}", 1)
-        except OSError as e:
-            failures.append((str(p), f"write failed: {e}"))
-
-
-def _create_exclusive(path: Path, content: str) -> None:
-    """Create path, failing if anything (a file or a symlink, even dangling) appeared there since the
-    scope check: O_EXCL with O_NOFOLLOW closes that check-then-create window (F-018)."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(content)
-
-
-def _apply_new_files(rep: Report, roots: list[Path], applied: list[str], failures: list[tuple[str, str]]) -> None:
-    for p, (content, mode) in rep.new_files.items():
-        if p.exists():  # appeared since the lint (e.g. a move): the next pass merges instead
-            log(1, f"deferred {p} (now exists)", 1)
-            continue
-        if _refused("create", (p,), roots, failures):
-            continue
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            _create_exclusive(p, content)
-            p.chmod(mode | stat.S_IRUSR)
-            applied.append(f"created {p}")
-            CHANGE_LOG.append((str(p), "", content))
-            log(1, f"created {p}", 1)
-        except OSError as e:
-            failures.append((str(p), f"create failed: {e}"))
+backup = FixApplier.backup
+write_roots = WriteScope.roots
+_outside_roots = WriteScope.refusal
+ensure_in_scope = WriteScope.ensure
+_create_exclusive = FixApplier.create_exclusive
 
 
 def apply(rep: Report, *, roots: list[Path]) -> tuple[Path | None, list[str], list[tuple[str, str]]]:
-    """Write the repairs of rep: moves, chmods, edits, then new files. Fail closed per file: a
-    path that resolves outside roots (SEC-01) or a file that changed since the scan (SEC-02) is
-    left untouched and reported as a failure; the backup of every target is taken first."""
-    applied: list[str] = []
-    failures: list[tuple[str, str]] = []
-    targets = list(rep.edits) + list(rep.new_files) + [s for s, _ in rep.moves]
-    where = backup(targets) if targets else None
-    _apply_moves(rep, roots, applied, failures)
-    if where:
-        log(1, f"backup: {where}")
-    _apply_chmods(rep, roots, applied, failures)
-    _apply_edits(rep, roots, applied, failures)
-    _apply_new_files(rep, roots, applied, failures)
-    return where, applied, failures
+    """Write the repairs of rep; returns (backup folder, what was applied, (path, reason) failures)."""
+    return FixApplier(rep, roots, CHANGE_LOG).run()
 
 
 COLORS = {"error": "\033[31m", "warn": "\033[33m", "info": "\033[36m"}

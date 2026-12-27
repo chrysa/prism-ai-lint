@@ -25,6 +25,8 @@ If a change *could* loosen, it is **reported as a finding and left for the human
 - Migrate deprecated keys to their current form (e.g. `includeCoAuthoredBy` → attribution off).
 - Rename legacy tool names to canonical ones (`Task` → `Agent`).
 - Rewrite path rules attached to tools that never consult them onto the right tool.
+- Drop a rule that a broader kept rule of the same list covers. An `allow` rule whose specifier is invalid is reported
+  and left as is: the bare tool would allow every use.
 - Add **deny** entries required by policy (`required_deny`), and rtk twin **deny** rules.
 - Convert hooks to exec form / anchor relative paths, add `type: command`.
 - Add attribution-off, disable-bypass and other **tightening** defaults on scaffold.

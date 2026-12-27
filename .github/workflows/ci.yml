@@ -69,10 +69,12 @@ jobs:
             --fail-under=85
           COVERAGE_FILE="$PWD/.coverage" uv run --locked --no-sync python -m coverage xml --rcfile="$PWD/pyproject.toml" \
             -o .reports/coverage.xml
-      - name: Coverage floor of the guard and scope modules
+      - name: Coverage floor of the mutation paths
         run: |
+          include=$(printf '*/%s.py,' guard_checker guard_command content_validation permission_rule rule_repairer \
+            permission_optimizer api_key_scanner secret_scan write_scope fix_applier)
           COVERAGE_FILE="$PWD/.coverage" uv run --locked --no-sync python -m coverage report --rcfile="$PWD/pyproject.toml" \
-            --include="*/guard_checker.py,*/guard_command.py,*/content_validation.py" --fail-under=90
+            --include="${include%,}" --fail-under=90
       - name: Sonar project version (latest release tag)
         id: sonar-version
         if: matrix.python-version == '3.13' && env.SONAR_TOKEN != ''

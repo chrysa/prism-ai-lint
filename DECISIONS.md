@@ -4,6 +4,15 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-055 · The code that can loosen or write has its own modules and a 90% coverage floor
+Permission rules (`PermissionRule`, `RuleRepairer`, `PermissionOptimizer`), the key scan (`ApiKeyScanner`), the write
+scope (`WriteScope`) and the apply step (`FixApplier`) left `_engine.py`; the engine keeps the old function names as
+aliases. A list of rules that is not a list is reported (`PERM_SYNTAX`): a lone `deny` or `ask` string becomes one rule
+(an object, its keys), a malformed `allow` is left as is, because turning it into a list would grant what Claude Code ignores. `--generate`
+never merges into a section of the wrong type. A rule is dropped as covered only by a rule that stays, and an `allow`
+rule never loses its specifier. A target is backed up only inside the write scope, and is not written without a backup. **Why:** a floor on the whole package hides an untested branch in the
+few functions where a bug damages a config. **Reverse when:** never lower the floor; more modules may join it.
+
 ## D-054 · Design contract content is checked for user interfaces only, sections are opt-in (amends D-044)
 D-044 stays the default: no section schema is imposed. For a project with a web, mobile, desktop or game interface
 (`ProjectProfiler.ui_surfaces`), `DesignContentChecker` adds four `info` findings: `DESIGN_ABSENT` (an inherited

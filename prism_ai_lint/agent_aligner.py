@@ -140,7 +140,8 @@ class AgentAligner:
             perms = self._json(f).get("permissions")
             if isinstance(perms, dict):
                 for key in out:
-                    out[key] += [r for r in perms.get(key) or [] if isinstance(r, str)]
+                    rules = perms.get(key)
+                    out[key] += [r for r in rules if isinstance(r, str)] if isinstance(rules, list) else []
         return out
 
     def _shell_prefix(self, rule: str) -> tuple[tuple[str, ...], bool] | None:

@@ -100,6 +100,12 @@ def dump_json(data: Any) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+def json_section(data: dict, key: str) -> dict:
+    """data[key] when it is an object, else {}: a scanned file may hold any JSON type anywhere (SEC-08)."""
+    value = data.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 def config_dir() -> Path:
     return Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
 

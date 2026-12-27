@@ -47,11 +47,12 @@ step by step, and to raise core coverage toward 85 %, with strong coverage of mu
 
 ## Acceptance criteria
 
-- [ ] `pyproject.toml` no longer disables the five audit codes.
-- [ ] CI `--fail-under` is 85 for the core; mutation paths meet FR3.
-- [ ] `noqa` count is lower than 125 and guarded against growth.
-- [ ] CI runs the FR5 install/runtime matrix, directly (no `make`).
-- [ ] TESTING.md documents floors and how to raise them.
+- [x] `pyproject.toml` no longer disables the five audit codes.
+- [x] CI `--fail-under` is 85 for the core; mutation paths meet FR3.
+- [x] `noqa` count is lower than 125 and guarded against growth.
+- [ ] CI runs the FR5 install/runtime matrix, directly (no `make`). Ubuntu and Windows runners are in place; Debian
+      and WSL runners are not.
+- [x] TESTING.md documents floors and how to raise them.
 
 ## Constraints & dependencies
 
