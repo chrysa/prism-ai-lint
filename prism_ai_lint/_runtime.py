@@ -11,7 +11,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TextIO
 
 if TYPE_CHECKING:
     from prism_ai_lint.report import Report
@@ -42,7 +42,13 @@ class RunState:
 
 state = RunState()
 
-_COLOR_ERR = sys.stderr.isatty()
+
+def use_color(stream: TextIO) -> bool:
+    """Colour only a terminal, and never when the user set NO_COLOR (https://no-color.org)."""
+    return stream.isatty() and not os.environ.get("NO_COLOR")
+
+
+_COLOR_ERR = use_color(sys.stderr)
 _READ_CACHE: dict[tuple, str] = {}  # (path, mtime_ns, size) -> text; keyed on stat so a write misses
 
 
