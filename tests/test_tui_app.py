@@ -20,7 +20,7 @@ def review(linter_module, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(cfg.parent))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
     monkeypatch.setattr(linter_module.sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(linter_module, "session_duplicates", lambda *args: [])
+    monkeypatch.setattr(linter_module.DuplicateFinder, "in_sessions", lambda *args: [])
     monkeypatch.setattr(linter_module, "compute_proposals", lambda *args: [])
     policy = linter_module.load_policy(None, [repo])
     report = linter_module.Report()
