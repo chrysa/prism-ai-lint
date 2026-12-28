@@ -52,6 +52,8 @@ section banners:
 | `prism_ai_lint/surfaces_checker.py` | `SurfacesChecker`: Claude Code extension, GitHub action and CLI installs (`VSCODE_CLAUDE_BYPASS`, `CLAUDE_ACTION_*`, `AGENT_CLI_UNPINNED`) and Codex trust (`CODEX_TRUST_BROAD`). Reports only. Engine instance `_SURFACES`, called per repo. |
 | `prism_ai_lint/permission_rule.py`, `rule_repairer.py`, `permission_optimizer.py` | `PermissionRule`: parse, compare and rtk forms of one rule. `RuleRepairer`: normalize one rule of one list. `PermissionOptimizer`: the whole `permissions` block, only tighter; the engine passes in what rtk rewrites. |
 | `prism_ai_lint/rule_index.py` | `RuleIndex`: first rule of a list that covers another one, in near linear time; `PermissionRule.covers` still decides. |
+| `prism_ai_lint/duplicate_finder.py` | `DuplicateFinder`: skills, agents and commands loaded together that repeat each other, families built from one template, and the suggested keeper. Read only. |
+| `prism_ai_lint/item_clusters.py` | `ItemClusters`: union-find that keeps the strongest reason of each cluster. |
 | `prism_ai_lint/write_scope.py`, `fix_applier.py` | `WriteScope`: the folders a run may write into. `FixApplier`: backup, moves, chmods, edits and new files of a `Report`, fail closed per file. |
 | `prism_ai_lint/api_key_scanner.py` | `ApiKeyScanner`: Anthropic keys in repository files (`API_KEY_LEAK`), placeholders ignored. |
 | `prism_ai_lint/secret_scan.py` | `InlineSecretScanner.check_env_secrets`: literal secrets in env, headers and args; reports, or replaces them by `${VAR}` / removes them. One engine instance (`_SECRETS`), injected into the hook and MCP checkers. |

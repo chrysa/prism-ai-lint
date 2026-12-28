@@ -46,7 +46,6 @@ import argparse
 import copy
 import datetime as dt
 import difflib
-import itertools
 import json
 import os
 import re
@@ -146,6 +145,7 @@ from prism_ai_lint.contradiction_checker import ContradictionChecker
 from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
 from prism_ai_lint.design_messages import DESIGN_BRIEF_EN, DESIGN_BRIEF_FR, DESIGN_HINTS
 from prism_ai_lint.desktop_checker import DesktopChecker
+from prism_ai_lint.duplicate_finder import DuplicateFinder
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
 from prism_ai_lint.finding import Finding
@@ -3898,12 +3898,6 @@ def render_token_budget(budget: dict | None, color: bool, before: dict | None = 
 # Duplicates and interactive review (-i)
 # --------------------------------------------------------------------------- #
 
-STOPWORDS = set(
-    """a an and are as at be by for from in into is it its of on or that the this to use used using
-when with without you your via across any all can will should must who what which also more most very
-agent agents skill skills specialist specialists expert experts helps help assistant claude code tasks task
-based work works working user users project projects""".split()
-)
 HINTS.update(
     {
         "DUP_EXACT": (
@@ -3932,209 +3926,6 @@ HINTS.update(
         ),
     }
 )
-
-
-def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2 and w not in STOPWORDS}  # noqa: PLR2004
-
-
-def _body_hash(text: str) -> str:
-    import hashlib
-
-    stripped = text.lstrip("\ufeff \t\r\n")
-    if stripped.startswith("---") and (end := stripped.find("\n---", 3)) != -1:
-        stripped = stripped[end + 4 :]
-    norm = re.sub(r"\s+", " ", stripped).strip()
-    return hashlib.sha256(norm.encode()).hexdigest() if len(norm) > 200 else ""  # noqa: PLR2004
-
-
-def collect_items(roots: list[Path]) -> list[dict]:
-    items: list[dict[str, Any]] = []
-    for root in roots:
-        for sk in sorted(root.glob("skills/*/SKILL.md")):
-            if "synced" in sk.parts:
-                continue
-            text = read_text(sk) or ""
-            meta, _ = split_frontmatter(text)
-            meta = meta or {}
-            items.append(
-                {
-                    "kind": "skill",
-                    "name": sk.parent.name,
-                    "path": sk.parent,
-                    "file": sk,
-                    "desc": meta.get("description", ""),
-                    "hash": _body_hash(text),
-                    "lines": text.count("\n") + 1,
-                }
-            )
-        for ag in sorted(root.glob("agents/**/*.md")):
-            text = read_text(ag) or ""
-            meta, _ = split_frontmatter(text)
-            meta = meta or {}
-            items.append(
-                {
-                    "kind": "agent",
-                    "name": meta.get("name") or ag.stem,
-                    "path": ag,
-                    "file": ag,
-                    "desc": meta.get("description", ""),
-                    "hash": _body_hash(text),
-                    "lines": text.count("\n") + 1,
-                }
-            )
-        for cm in sorted(root.glob("commands/**/*.md")):
-            text = read_text(cm) or ""
-            meta, _ = split_frontmatter(text)
-            items.append(
-                {
-                    "kind": "command",
-                    "name": cm.stem,
-                    "path": cm,
-                    "file": cm,
-                    "desc": (meta or {}).get("description", ""),
-                    "hash": _body_hash(text),
-                    "lines": text.count("\n") + 1,
-                }
-            )
-    for it in items:
-        it["words"] = _words(it["name"].replace("-", " ") + " " + it["desc"])
-    return items
-
-
-def find_duplicates(  # noqa: C901, PLR0912
-    items: list[dict], threshold: float = 0.6, focus: set | None = None
-) -> list[tuple[str, list[dict]]]:
-    """Cluster duplicates. With focus (item indexes), only pairs touching a focus item count."""
-    parent = list(range(len(items)))
-    reason: dict[int, str] = {}
-
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def union(i: int, j: int, why: str) -> None:
-        if focus is not None and i not in focus and j not in focus:
-            return
-        ri, rj = find(i), find(j)
-        if ri != rj:
-            parent[rj] = ri
-        rank = {"DUP_EXACT": 0, "DUP_NAME": 1, "DUP_SIMILAR": 2}
-        cur = reason.get(find(i))
-        if cur is None or rank[why] < rank[cur]:
-            reason[find(i)] = why
-
-    by_hash: dict[str, list[int]] = {}
-    by_name: dict[tuple[str, str], list[int]] = {}
-    for i, it in enumerate(items):
-        if it["hash"]:
-            by_hash.setdefault(it["hash"], []).append(i)
-        kind = "skill" if it["kind"] in ("skill", "command") else it["kind"]
-        by_name.setdefault((kind, it["name"].lower()), []).append(i)
-    # Label each group by its own source: identical body -> EXACT, same name -> NAME.
-    # union() keeps the strongest (lowest-rank) reason per cluster, so a cluster that
-    # is both an exact and a name match ends up labeled EXACT.
-    for why, groups in (("DUP_EXACT", by_hash.values()), ("DUP_NAME", by_name.values())):
-        for group in groups:
-            for a, b in itertools.combinations(group, 2):
-                union(a, b, why)
-    # Similarity is O(n^2) within a kind; bucket by kind so it stays quadratic per
-    # kind instead of over every item (13s -> sub-second on large user scopes).
-    by_kind: dict[str, list[int]] = {}
-    for i, it in enumerate(items):
-        if len(it["words"]) >= 4:  # noqa: PLR2004
-            by_kind.setdefault(it["kind"], []).append(i)
-    for bucket in by_kind.values():
-        for a_pos, i in enumerate(bucket):
-            wi = items[i]["words"]
-            ni = len(wi)
-            for j in bucket[a_pos + 1 :]:
-                if focus is not None and i not in focus and j not in focus:
-                    continue
-                wj = items[j]["words"]
-                # Jaccard >= threshold is impossible unless the sizes are within
-                # the threshold ratio; this prune skips the set ops for most pairs.
-                nj = len(wj)
-                if (ni if ni < nj else nj) < threshold * (ni if ni > nj else nj):
-                    continue
-                inter = len(wi & wj)
-                if inter and inter / (ni + nj - inter) >= threshold:
-                    union(i, j, "DUP_SIMILAR")
-    clusters: dict[int, list[dict]] = {}
-    for i, it in enumerate(items):
-        clusters.setdefault(find(i), []).append(it)
-    return [(reason.get(r, "DUP_SIMILAR"), members) for r, members in clusters.items() if len(members) > 1]
-
-
-def session_duplicates(user_roots: list[Path], project_roots: list[Path]) -> list[tuple[str, list[dict]]]:
-    """Duplicates that coexist in one session: user scope alone, then user scope + each project."""
-    user_items = collect_items([r for r in user_roots if r.is_dir()])
-    seen: set = set()
-    out: list[tuple[str, list[dict]]] = []
-
-    def keep(clusters: list[tuple[str, list[dict]]]) -> None:
-        for why, members in clusters:
-            key = frozenset(str(m["path"]) for m in members)
-            if key not in seen:
-                seen.add(key)
-                out.append((why, members))
-
-    keep(find_duplicates(user_items))
-    for pr in project_roots:
-        proj = collect_items([pr] if pr.is_dir() else [])
-        if not proj:
-            continue
-        both = proj + user_items
-        keep(find_duplicates(both, focus=set(range(len(proj)))))
-    return out
-
-
-def suggest_keeper(members: list[dict]) -> dict:
-    """The member worth keeping among near-duplicates: the richest description, then the shortest path."""
-    return min(members, key=lambda m: (-len(m["desc"]), len(str(m["path"])), str(m["path"])))
-
-
-def check_duplicates(user_roots: list[Path], project_roots: list[Path], rep: Report) -> list[tuple[str, list[dict]]]:
-    dups = session_duplicates(user_roots, project_roots)
-    rep.stats["duplicate groups"] = len(dups)
-    for why, members in dups:
-        names = ", ".join(f"{m['kind']}:{m['name']}" for m in members[:4]) + (" ..." if len(members) > 4 else "")  # noqa: PLR2004
-        if why == "DUP_SIMILAR" and is_generated_family(members):
-            stem = os.path.commonprefix([m["name"] for m in members]).rstrip("-_")
-            toks = sum((len(m["desc"]) + 40) // 4 for m in members)
-            rep.add(
-                "info",
-                "DUP_FAMILY",
-                members[0]["path"],
-                f"{stem}-*: {len(members)} {members[0]['kind']}s from one template "
-                f"(~{toks} tokens/session); not duplicates, a plugin keeps them out of "
-                f"unrelated sessions (-i)",
-            )
-            continue
-        level = "warn" if why in ("DUP_EXACT", "DUP_NAME") else "info"
-        keeper = suggest_keeper(members)
-        rep.add(
-            level,
-            why,
-            members[0]["path"],
-            f"{len(members)} items loaded together: {names}; suggested keeper: "
-            f"{keeper['kind']}:{keeper['name']}; nothing is moved until you run -i",
-        )
-    copies: dict[str, int] = {}
-    for pr in project_roots:
-        for sk in pr.glob("skills/*/SKILL.md"):
-            copies[sk.parent.name] = copies.get(sk.parent.name, 0) + 1
-    for name, n in sorted(copies.items(), key=lambda kv: -kv[1]):
-        if n >= 5:  # noqa: PLR2004
-            rep.add(
-                "info",
-                "DUP_ACROSS_PROJECTS",
-                f"skill {name}",
-                f"copied in {n} projects: a shared plugin or the user scope would keep one copy",
-            )
-    return dups
 
 
 # ---- interactive session -------------------------------------------------- #
@@ -5409,36 +5200,6 @@ def _affixes(texts: list[str]) -> tuple[str, str]:
     return pre, suf
 
 
-def is_generated_family(members: list[dict]) -> bool:
-    """Items built from one template (only names or model ids differ): a family, not duplicates."""
-    if len(members) < 3:  # noqa: PLR2004
-        return False
-    stem = os.path.commonprefix([m["name"] for m in members])
-    if len(stem) < 3:  # noqa: PLR2004
-        return False
-    bodies = []
-    for m in members:
-        text = read_text(m["file"]) or ""
-        var = m["name"][len(stem) :]
-        for v in sorted(
-            {var, var.replace("-", "."), var.replace("-", " "), var.replace("-", "_")},
-            key=len,
-            reverse=True,
-        ):
-            if v:
-                text = text.replace(v, "V")
-        text = re.sub(r"\b[\w.-]*V[\w.-]*\b", "V", text)
-        bodies.append(re.sub(r"\s+", " ", text))
-    top = max(set(bodies), key=bodies.count)
-    close = sum(1 for bd in bodies if bd == top or _similar_text(bd, top) >= 0.85)  # noqa: PLR2004
-    return close >= 0.8 * len(members)
-
-
-def _similar_text(a: str, b: str) -> float:
-    wa, wb = set(a.split()), set(b.split())
-    return len(wa & wb) / max(1, len(wa | wb))
-
-
 def _scope_of(m: dict) -> str:
     return "utilisateur" if str(m["path"]).startswith(str(config_dir())) else "projet"
 
@@ -5501,8 +5262,8 @@ def _tui_app() -> TuiApp:
         TuiServices(
             home_path=home_path,
             config_dir=config_dir,
-            session_duplicates=session_duplicates,
-            is_generated_family=is_generated_family,
+            session_duplicates=DuplicateFinder.in_sessions,
+            is_generated_family=DuplicateFinder.is_generated_family,
             compute_proposals=compute_proposals,
             frontmatter_of=frontmatter_of,
             _writable=_writable,
@@ -6144,7 +5905,7 @@ def run_lint(repos: list[Path], policy: dict, args: argparse.Namespace, history:
     rep.budget = token_budget(repos[0] if repos else None, bool(args.user or args.user_only), policy, rep)
     user_roots = [config_dir()] if (args.user or args.user_only) else []
     dup_roots = user_roots + [r / ".claude" for r in repos]
-    check_duplicates(user_roots, [r / ".claude" for r in repos], rep)
+    DuplicateFinder.check(user_roots, [r / ".claude" for r in repos], rep)
     rep.proposals = compute_proposals(dup_roots, repos, policy)
     for r in repos:
         check_token_levers(r, policy, rep)

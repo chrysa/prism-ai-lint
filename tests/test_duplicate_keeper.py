@@ -9,7 +9,7 @@ def _item(mod, name, kind, hash_, desc=""):
         "kind": kind,
         "hash": hash_,
         "desc": desc,
-        "words": mod._words(name.replace("-", " ") + " " + desc),
+        "words": mod.DuplicateFinder.words(name.replace("-", " ") + " " + desc),
         "path": f"/x/{name}",
         "file": None,
         "lines": 1,
@@ -20,15 +20,15 @@ def test_keeper_is_the_richest_description(linter_module):
     m = linter_module
     short = _item(m, "review", "skill", "H1", "short")
     rich = _item(m, "review-code", "skill", "H2", "a much longer and more useful description")
-    assert m.suggest_keeper([short, rich])["name"] == "review-code"
+    assert m.DuplicateFinder.suggest_keeper([short, rich])["name"] == "review-code"
 
 
 def test_keeper_tie_breaks_on_shortest_path_then_path(linter_module):
     m = linter_module
     a = _item(m, "aaa", "skill", "H1", "same")
     b = _item(m, "bbbbbb", "skill", "H2", "same")
-    assert m.suggest_keeper([b, a])["name"] == "aaa"
-    assert m.suggest_keeper([a, b])["name"] == "aaa"
+    assert m.DuplicateFinder.suggest_keeper([b, a])["name"] == "aaa"
+    assert m.DuplicateFinder.suggest_keeper([a, b])["name"] == "aaa"
 
 
 def test_finding_message_names_the_keeper_and_states_nothing_moves(linter_module, tmp_path):
@@ -39,7 +39,7 @@ def test_finding_message_names_the_keeper_and_states_nothing_moves(linter_module
         d.mkdir(parents=True)
         (d / "SKILL.md").write_text(f"---\nname: lint-code\ndescription: {desc}\n---\nbody {root}\n")
     rep = m.Report()
-    m.check_duplicates([tmp_path / "user"], [tmp_path / "proj"], rep)
+    m.DuplicateFinder.check([tmp_path / "user"], [tmp_path / "proj"], rep)
     msgs = [f.message for f in rep.findings if f.code.startswith("DUP_")]
     assert msgs
     assert "suggested keeper: skill:lint-code;" in msgs[0]
