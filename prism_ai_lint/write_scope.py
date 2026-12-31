@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from prism_ai_lint._runtime import config_dir, state
@@ -25,16 +26,29 @@ class WriteScope:
         except (OSError, ValueError):
             return False
 
+    @staticmethod
+    def _own_repository(path: Path, roots: list[Path]) -> Path | None:
+        """The scanned repository that path names, links not followed, or None for the folders of the user.
+        The innermost root counts: a home folder can be a repository, and holds the config folders."""
+        here = Path(os.path.abspath(path))
+        holders = [root for root in roots if here.is_relative_to(os.path.abspath(root))]
+        holder = max(holders, key=lambda root: len(Path(os.path.abspath(root)).parts), default=None)
+        personal = {config_dir().resolve(), CodexLayer.home().resolve()}
+        return None if holder is None or holder.resolve() in personal else holder
+
     @classmethod
     def refusal(cls, path: Path, roots: list[Path]) -> str | None:
-        """Why path must not be written (it lands outside every root), or None when it may be."""
-        if any(cls.is_within(path, r) for r in roots):
-            return None
+        """Why path must not be written, or None when it may be. It must land in a root. A link of the user
+        may lead from one root to another; a link that a repository ships must not leave that repository."""
         try:
-            real = path.resolve()
+            if not any(cls.is_within(path, r) for r in roots):
+                return f"resolves to {path.resolve()}, outside the scanned folders; not written"
+            repository = cls._own_repository(path, roots)
+            if repository is None or cls.is_within(path, repository):
+                return None
+            return f"resolves to {path.resolve()}, outside its own repository; not written"
         except (OSError, RuntimeError):
             return "cannot resolve the path (symlink loop?); not written"
-        return f"resolves to {real}, outside the scanned folders; not written"
 
     @classmethod
     def ensure(cls, *paths: Path) -> None:

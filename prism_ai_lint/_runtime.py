@@ -38,6 +38,7 @@ class RunState:
     generate: bool = False  # --generate: also propose a design contract outline (applied only after a review)
     critical_extra: tuple[str, ...] = ()  # [critical] extra_files: repo-relative paths that need validation
     write_roots: tuple[Path, ...] | None = None  # set by main(): the only folders -i may write into (D-051)
+    own_policy: dict | None = None  # set by load_policy: the policy without what a scanned repository chose (D-058)
 
 
 state = RunState()
@@ -108,6 +109,14 @@ def json_section(data: dict, key: str) -> dict:
 
 def config_dir() -> Path:
     return Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
+
+
+def item_folders(repos: list[Path], user_scope: bool) -> tuple[list[Path], list[Path]]:
+    """The folders of skills, agents and commands to review: the one of the user, then those of the repositories.
+    The former can also be in a repository (linked dotfiles, a home under git): it is not listed a second time."""
+    user = [config_dir()] if user_scope else []
+    listed = [folder.resolve() for folder in user]
+    return user, [folder for repo in repos if (folder := repo / ".claude").resolve() not in listed]
 
 
 def strict_json(text: str) -> Any:
@@ -207,6 +216,8 @@ def _writable(path: Path) -> bool:
         # up to the skills root too (skills/<name> is often the link, not the file).
         probe = path
         for _ in range(6):
+            if probe == config_dir():  # the user may keep this folder elsewhere (dotfiles)
+                break
             if probe.is_symlink():
                 return False
             if probe.name in ("skills", "agents", "commands") or probe == probe.parent:

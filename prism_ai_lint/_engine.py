@@ -46,11 +46,11 @@ import argparse
 import copy
 import datetime as dt
 import difflib
+import io
 import itertools
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -69,6 +69,8 @@ if not __package__:
 import tomllib
 
 from prism_ai_lint._markup import (
+    UNNAMED,
+    fenced,
     frontmatter_of,
     import_targets,
     move_to_metadata,
@@ -124,6 +126,7 @@ from prism_ai_lint._runtime import (
     git,
     is_ignored,
     is_tracked,
+    item_folders,
     json_section,
     lenient_json,
     log,
@@ -146,6 +149,7 @@ from prism_ai_lint.contradiction_checker import ContradictionChecker
 from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
 from prism_ai_lint.design_messages import DESIGN_BRIEF_EN, DESIGN_BRIEF_FR, DESIGN_HINTS
 from prism_ai_lint.desktop_checker import DesktopChecker
+from prism_ai_lint.duplicate_advice import DuplicateAdvice
 from prism_ai_lint.duplicate_finder import DuplicateFinder
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
@@ -177,6 +181,7 @@ from prism_ai_lint.reference_freshness import ReferenceFreshness
 from prism_ai_lint.report import Report, configure_report_context, printable
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.review_mover import ReviewMover
+from prism_ai_lint.review_writer import ReviewWriter
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
 from prism_ai_lint.skill_agent_checker import SKILL_GRANTS, SkillAgentChecker
@@ -1042,14 +1047,18 @@ def load_policy(path: Path | None, repos: list[Path]) -> dict:
         ]
     )
     policy, source = copy.deepcopy(DEFAULT_POLICY), "built-in defaults"
+    own = policy
     for c in candidates:
         if c and c.is_file():
             if c.name != ".prism-ai-lint.toml" and not path:
                 print(f"warning: {c} is a former policy name; rename it to .prism-ai-lint.toml", file=sys.stderr)
             with c.open("rb") as fh:
                 policy = deep_merge(policy, _typed_policy(DEFAULT_POLICY, tomllib.load(fh), ""))
+            if path or c.parent.resolve() in (Path.home().resolve(), config_dir().resolve()):
+                own = policy  # the user wrote this one; any other comes with a scanned repository
             source = str(c)
             break
+    state.own_policy = own
     ref = policy.get("reference", {})
     KNOWN_SETTINGS_KEYS.update(ref.get("extra_settings_keys", []))
     KNOWN_HOOK_EVENTS.update(ref.get("extra_hook_events", []))
@@ -1070,6 +1079,11 @@ def load_policy(path: Path | None, repos: list[Path]) -> dict:
             print(f"warning: [critical] extra_files: ignored {entry!r} (repo-relative path expected)", file=sys.stderr)
     state.critical_extra = tuple(extra)
     return policy
+
+
+def policy_for(path: Path, policy: dict) -> dict:
+    """The policy that decides about path: a scanned repository does not decide about the files of the user."""
+    return (state.own_policy or policy) if path.is_relative_to(config_dir()) else policy
 
 
 configure_report_context(
@@ -3953,8 +3967,8 @@ def _ask(prompt: str, choices: str = "yN") -> str:
     return raw or (choices[-1].lower() if choices else "")
 
 
-def _trash(path: Path, trash_root: Path, log_lines: list[str]) -> None:
-    ReviewMover(ensure_in_scope, log_lines).trash(path, trash_root)
+def _trash(path: Path, trash_root: Path, restore: RestoreLog) -> None:
+    ReviewMover(ensure_in_scope, restore).trash(path, trash_root)
 
 
 # --------------------------------------------------------------------------- #
@@ -4031,11 +4045,9 @@ FILE_PATHS = [
 def _sections(text: str) -> list[tuple[str, list[str]]]:
     """Split Markdown into (H2 title, lines) sections, fence-aware. First item: preamble."""
     out: list[tuple[str, list[str]]] = [("", [])]
-    fence = False
-    for line in text.splitlines():
-        if re.match(r"^\s*(```|~~~)", line):
-            fence = not fence
-        if not fence and re.match(r"^##\s+\S", line):
+    lines = text.splitlines()
+    for line, in_code in zip(lines, fenced(lines), strict=True):
+        if not in_code and re.match(r"^##\s+\S", line):
             out.append((line[3:].strip(), [line]))
         else:
             out[-1][1].append(line)
@@ -4047,15 +4059,12 @@ MANAGED_BLOCK_RE = re.compile(r"DO NOT EDIT|managed by|<!--\s*[\w.:-]+:(start|be
 
 def _movable_section(lines: list[str]) -> bool:
     """A section is movable only if it is a plain H2 body: no managed block, no H1 of another document."""
-    fence = False
-    for line in lines[1:]:
-        if re.match(r"^\s*(```|~~~)", line):
-            fence = not fence
-        if fence:
-            continue
-        if MANAGED_BLOCK_RE.search(line) or re.match(r"^#\s+\S", line):
-            return False
-    return True
+    body = lines[1:]
+    return not any(
+        MANAGED_BLOCK_RE.search(line) or re.match(r"^#\s+\S", line)
+        for line, in_code in zip(body, fenced(body), strict=True)
+        if not in_code
+    )
 
 
 _RULE_WORDS = ("negotiable", "must", "never", "always", "rule", "convention", "security", "policy", "standard")
@@ -4088,9 +4097,10 @@ def _git_ignored(path: Path) -> bool:
 
 
 def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
-    pol = policy["restructure"]
     props: list[dict] = []
     for root in [r for r in roots if r.is_dir()]:
+        own = policy_for(root, policy)
+        pol = own["restructure"]
         ad = root / "agents"
         if ad.is_dir():
             packs: dict[Path, list[Path]] = {}
@@ -4144,7 +4154,7 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                 sk = d / "SKILL.md"
                 text = read_text(sk) or ""
                 n = text.count("\n") + 1
-                if n > policy["skills"]["max_lines"] and len(_sections(text)) >= 4:  # noqa: PLR2004
+                if n > own["skills"]["max_lines"] and len(_sections(text)) >= 4:  # noqa: PLR2004
                     props.append(
                         {
                             "kind": "split-skill",
@@ -4213,16 +4223,16 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                             "title": f"scope rule {short_path(str(f))} to {hits[0][0]}",
                         }
                     )
-    cfgs = [config_dir() / "CLAUDE.md"] + [r / n for r in repos for n in ("CLAUDE.md", ".claude/CLAUDE.md")]
-    for c in cfgs:
+    for c in [r / "CLAUDE.md" for r in (*repos, *roots)]:
+        pol = policy_for(c, policy)["restructure"]
         text = read_text(c) or ""
         for title, lines in _sections(text)[1:]:
             steps = sum(1 for l in lines if re.match(r"^\s*(\d+\.|-|\*)\s+", l))
             if (
-                len(lines) >= policy["restructure"]["procedure_min_lines"]
+                len(lines) >= pol["procedure_min_lines"]
                 and steps >= 6  # noqa: PLR2004
                 and _movable_section(lines)
-                and not _is_rule_title(title, policy["restructure"].get("keep_in_instructions"))
+                and not _is_rule_title(title, pol.get("keep_in_instructions"))
                 and not _git_ignored(_procedure_skill_path(c, title))
             ):
                 props.append(
@@ -4253,16 +4263,22 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
     return sorted((p for p in props if _applicable(p)), key=lambda p: -p["gain"])
 
 
-def _to_plugin(items: list[Path], *, folder: str, plugin: str, desc: str, policy: dict, restore: list[str]) -> str:
+def _to_plugin(
+    items: list[Path], *, folder: str, plugin: str, desc: str, policy: dict, restore: RestoreLog
+) -> tuple[str, bool]:
     """Move items into a folder of a local plugin and register it, once every check passed.
-    Returns the name of the marketplace."""
-    marketplace = LocalMarketplace(policy)
+    Returns the name of the marketplace, and whether the plugin was there before."""
+    if plugin == UNNAMED:
+        raise OSError(f"{items[0].parent}: no Latin letter or digit to name a plugin with; rename the folder first")
+    marketplace = LocalMarketplace(state.own_policy or policy)
+    known = marketplace.plugin_folder(plugin).exists()
     registration = marketplace.registration(plugin, desc)
-    ensure_in_scope(*registration)
-    mover = ReviewMover(ensure_in_scope, restore)
+    writer, mover = ReviewWriter(ensure_in_scope, restore), ReviewMover(ensure_in_scope, restore)
+    writer.check(registration)
+    mover.check_links(items)
     mover.move(mover.places(items, marketplace.plugin_folder(plugin) / folder))
-    _apply_proposal_edits(registration, restore)
-    return marketplace.name
+    writer.write(registration)
+    return marketplace.name, known
 
 
 def _procedure_skill_path(path: Path, title: str) -> Path:
@@ -4291,14 +4307,15 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
     if index is None:
         raise OSError(f"{path}: the section {title!r} changed since the scan; run the review again")
     lines = sections[index][1]
-    slug = slugify(title)[:40]
-    cfg = config_dir()
-    root = path.parent
-    if path.parent != cfg and path.parent.name != ".claude":
-        root = path.parent / ".claude"
-    skill = root / "skills" / slug / "SKILL.md"
-    if skill.exists():
-        raise FileExistsError(f"{skill} already exists; review it manually before extracting this procedure")
+    skill = _procedure_skill_path(path, title)
+    slug = skill.parent.name
+    if slug == UNNAMED:
+        raise OSError(f"{path}: the title {title!r} has no Latin letter or digit to name a skill with; rename it first")
+    # /name runs the user's own skill before the one of the project, and a skill before a command.
+    folders = (skill.parents[2], config_dir())
+    names = [folder / item for folder in folders for item in (f"skills/{slug}/SKILL.md", f"commands/{slug}.md")]
+    if taken := next((name for name in names if os.path.lexists(name)), None):
+        raise FileExistsError(f"{taken} already exists; review it manually before extracting this procedure")
     body = "\n".join(lines[1:]).strip()
     content = (
         f"---\nname: {slug}\ndescription: "
@@ -4309,27 +4326,14 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
     return {path: (text, "\n".join(replacement) + "\n"), skill: ("", content)}
 
 
-def _apply_proposal_edits(edits: dict[Path, tuple[str, str]], restore: list[str]) -> None:
-    existing = [path for path in edits if path.exists()]
-    ensure_in_scope(*edits)
-    for path, (old, _new) in edits.items():
-        if why := FixApplier.changed_since(path, old):
-            raise OSError(f"{path}: {why}; review the proposal again")
-    saved = backup(existing)
-    for path, (_old, new) in edits.items():
-        if path in existing:
-            snapshot = saved / str(path.resolve()).lstrip("/")
-            restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(path))}")
-        else:
-            restore.append(f"rm -f {shlex.quote(str(path))}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(new, encoding="utf-8")
+def _apply_proposal_edits(edits: dict[Path, tuple[str, str]], restore: RestoreLog) -> None:
+    ReviewWriter(ensure_in_scope, restore).write(edits)
 
 
 def apply_proposal(
     p: dict,
     policy: dict,
-    restore: list[str],
+    restore: RestoreLog,
     trash_root: Path,
     *,
     expected_edits: dict[Path, tuple[str, str]] | None = None,
@@ -4346,7 +4350,7 @@ def apply_proposal(
     return "unsupported"
 
 
-def _apply_plugin_proposal(p: dict, policy: dict, restore: list[str]) -> str:
+def _apply_plugin_proposal(p: dict, policy: dict, restore: RestoreLog) -> str:
     kind = p["kind"]
     if kind == "agent-pack":
         items, folder = p["files"], "agents"
@@ -4356,15 +4360,12 @@ def _apply_plugin_proposal(p: dict, policy: dict, restore: list[str]) -> str:
         items, folder = p["dirs"], "skills"
         plugin = slugify(p["prefix"] + "-skills")
         desc = f"{len(items)} {p['prefix']} skills"
-    mname = _to_plugin(items, folder=folder, plugin=plugin, desc=desc, policy=policy, restore=restore)
+    mname, known = _to_plugin(items, folder=folder, plugin=plugin, desc=desc, policy=policy, restore=restore)
     if kind == "agent-pack":
-        for d in sorted({f.parent for f in items}, key=lambda x: -len(x.parts)):
-            try:
-                d.rmdir()
-            except OSError:
-                pass
+        ReviewMover(ensure_in_scope, restore).remove_emptied({f.parent for f in items}, p["root"] / "agents")
+    state_of_it = "already existed: where it is enabled, these items load too" if known else "created, not loaded yet"
     return (
-        f"plugin '{plugin}@{mname}' created, not loaded anywhere yet. In a project that "
+        f"plugin '{plugin}@{mname}' {state_of_it}. In a project that "
         f"needs it: /plugin -> "
         f"marketplace '{mname}' -> install '{plugin}' with the project scope"
         + (
@@ -4382,7 +4383,7 @@ def _free_reference(folder: Path, title: str, taken: Container[Path]) -> Path:
     return next(p for name in names if (p := folder / name) not in taken and not os.path.lexists(p))
 
 
-def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
+def _apply_split_proposal(p: dict, policy: dict, restore: RestoreLog) -> str:
     sk: Path = p["path"]
     text = read_text(sk) or ""
     stripped = text.lstrip("\ufeff \t\r\n")
@@ -4392,7 +4393,7 @@ def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
     secs = _sections(body)
     keep, moved, count = [secs[0]], [], len(secs[0][1])
     for title, lines in secs[1:]:
-        if count + len(lines) <= policy["restructure"]["skill_keep_lines"] and not moved:
+        if count + len(lines) <= policy_for(sk, policy)["restructure"]["skill_keep_lines"] and not moved:
             keep.append((title, lines))
             count += len(lines)
         else:
@@ -4417,7 +4418,7 @@ def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
     return f"SKILL.md now {new.count(chr(10)) + 1} lines, {len(moved)} section(s) in references/ (backup in ~/.cache)"
 
 
-def _apply_command_proposal(p: dict, restore: list[str]) -> str:
+def _apply_command_proposal(p: dict, restore: RestoreLog) -> str:
     cmd_file: Path = p["path"]
     ReviewMover(ensure_in_scope, restore).move({cmd_file: p["root"] / "skills" / cmd_file.stem / "SKILL.md"})
     return f"/{cmd_file.stem} is now a skill (same command name)"
@@ -4426,7 +4427,7 @@ def _apply_command_proposal(p: dict, restore: list[str]) -> str:
 def _apply_text_proposal(
     p: dict,
     policy: dict,
-    restore: list[str],
+    restore: RestoreLog,
     expected_edits: dict[Path, tuple[str, str]] | None,
 ) -> str:
     kind = p["kind"]
@@ -5151,62 +5152,23 @@ def _affixes(texts: list[str]) -> tuple[str, str]:
     return pre, suf
 
 
-def _scope_of(m: dict) -> str:
-    return "utilisateur" if str(m["path"]).startswith(str(config_dir())) else "projet"
-
-
-def advice(why: str, members: list[dict]) -> tuple[list[int], str]:
-    """Indexes (0-based) to remove and the reason; never a copy that a kept link leads to."""
-    remove, reason = _extra_copies(why, members)
-    safe = DuplicateFinder.removable(members, remove)
-    return safe, reason if safe or not remove else "la copie gardée est un lien vers l'autre : rien à retirer"
-
-
-def _extra_copies(why: str, members: list[dict]) -> tuple[list[int], str]:
-    """A user-scope item is never extra because of one project: it also serves every other project."""
-    scopes = {_scope_of(m) for m in members}
-    kind = members[0]["kind"]
-    if len(scopes) == 2:  # noqa: PLR2004
-        proj = [i for i, m in enumerate(members) if _scope_of(m) == "projet"]
-        if kind in ("skill", "command"):
-            return proj, (
-                "dans ce projet, la version utilisateur passe avant : la copie du projet n'est jamais utilisée"
-                if why != "DUP_SIMILAR"
-                else "proches mais pas identiques : à toi de juger"
-            )
-        if why == "DUP_EXACT":
-            return proj, "copie du projet identique à ta version utilisateur : elle n'apporte rien"
-        return [], (
-            "pour les agents, la version du projet remplace la tienne dans ce projet : "
-            "surcharge probablement voulue, rien n'est proposé"
-        )
-    mt = [m["file"].stat().st_mtime for m in members]
-    best = max(range(len(members)), key=lambda i: (members[i]["lines"], mt[i], not members[i]["path"].is_symlink()))
-    if why == "DUP_EXACT":
-        return [i for i in range(len(members)) if i != best], "contenu identique : une seule copie suffit"
-    if why == "DUP_NAME":
-        return [
-            i for i in range(len(members)) if i != best
-        ], "même nom au même niveau : Claude n'en voit qu'un, garder le plus complet"
-    return [], "proches mais pas identiques : à toi de juger (rien n'est proposé par défaut)"
-
-
 def _show_file(path: Path, t: Tty, lines: int = 25) -> None:
     f = path / "SKILL.md" if path.is_dir() else path
     text = (read_text(f) or "").splitlines()
-    print(f"{t.dim}┌ {home_path(str(f))}{t.r}")
+    print(f"{t.dim}┌ {printable(home_path(str(f)))}{t.r}")
     for l in text[:lines]:
-        print(f"{t.dim}│{t.r} {l[: t.width - 4]}")
+        print(f"{t.dim}│{t.r} {printable(l[: t.width - 4])}")
     if len(text) > lines:
         print(f"{t.dim}└ … {len(text) - lines} ligne(s) de plus{t.r}")
 
 
-def _family_to_plugin(members: list[dict], name: str, policy: dict, restore: list[str]) -> str:
+def _family_to_plugin(members: list[dict], name: str, policy: dict, restore: RestoreLog) -> str:
     plugin, folder = slugify(name), f"{members[0]['kind']}s"  # agents/, skills/ or commands/
     items = [Path(m["path"]) for m in members]
     desc = f"{len(members)} {folder} ({name})"
-    mname = _to_plugin(items, folder=folder, plugin=plugin, desc=desc, policy=policy, restore=restore)
-    return f"plugin '{plugin}@{mname}' créé ; à installer (portée projet) là où il sert : /plugin → {mname}"
+    mname, known = _to_plugin(items, folder=folder, plugin=plugin, desc=desc, policy=policy, restore=restore)
+    state_of_it = "existait déjà : là où il est activé, ces éléments se chargent aussi" if known else "créé"
+    return f"plugin '{plugin}@{mname}' {state_of_it} ; à installer (portée projet) là où il sert : /plugin → {mname}"
 
 
 def _tui_app() -> TuiApp:
@@ -5221,11 +5183,11 @@ def _tui_app() -> TuiApp:
             _writable=_writable,
             load_json_file=load_json_file,
             _ask=_ask,
-            advice=advice,
+            advice=DuplicateAdvice(state.write_roots or ()).advise,
             _fr_plural=_fr_plural,
             _trash=_trash,
             _affixes=_affixes,
-            _scope_of=_scope_of,
+            _scope_of=DuplicateAdvice.scope_of,
             _show_file=_show_file,
             _family_to_plugin=_family_to_plugin,
             proposal_fr=proposal_fr,
@@ -5234,7 +5196,7 @@ def _tui_app() -> TuiApp:
             split_frontmatter=split_frontmatter,
             set_frontmatter=set_frontmatter,
             move_to_metadata=move_to_metadata,
-            backup=backup,
+            policy_for=policy_for,
             ensure_in_scope=ensure_in_scope,
             dump_json=dump_json,
             feedback_rows=lambda report: [finding_feedback(finding) for finding in report.findings],
@@ -5252,17 +5214,20 @@ def interactive(
     user_scope: bool,
     full_yes: bool = False,
     allow_deletions: bool = False,
+    failures: list[str] | None = None,
 ) -> int:
+    """Run the review; returns the number of changes, and adds the actions that failed to failures."""
     app = _tui_app()
     app.full_yes = full_yes
     app.allow_deletions = allow_deletions
+    app.failures = failures if failures is not None else []
     app.debug_log = lambda message: log(3, f"interactive action failed: {message}")
     return app.run(rep, repos, policy, user_scope)
 
 
 def restore_trash(target: str | None) -> int:  # noqa: C901
-    """Move every file of a trash session back where it came from (never overwrites).
-    Returns 1 when the requested session is missing or nothing could be restored."""
+    """Move every file of a trash session back where it came from (never overwrites, never through a link).
+    Returns 1 when the requested session is missing or a file could not be restored."""
     # A trash session written by an older, differently-named build is still
     # restorable by passing its folder explicitly (--restore <dir>).
     bases = [Path(os.path.expanduser(f"~/.cache/{n}/trash")) for n in ("prism-ai-lint", "ai-lint")]
@@ -5286,19 +5251,25 @@ def restore_trash(target: str | None) -> int:  # noqa: C901
     moved = skipped = failed = 0
     for f in files:
         dest = Path("/") / f.relative_to(root)
+        shown = printable(home_path(str(dest)))
+        if (f.is_symlink() and f.readlink() == dest) or dest.parent.resolve() != dest.parent:
+            # An older version stored a link under the path of its target; or a link now leads elsewhere.
+            failed += 1
+            print(f"  échec : {shown} (un lien mènerait ailleurs ; gardé dans la corbeille)")
+            continue
         if os.path.lexists(dest):
             skipped += 1
-            print(f"  déjà présent, laissé dans la corbeille : {home_path(str(dest))}")
+            print(f"  déjà présent, laissé dans la corbeille : {shown}")
             continue
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(f), str(dest))
         except OSError as e:
             failed += 1
-            print(f"  échec : {home_path(str(dest))} ({e})")
+            print(f"  échec : {shown} ({printable(str(e))})")
             continue
         moved += 1
-        print(f"  restauré : {home_path(str(dest))}")
+        print(f"  restauré : {shown}")
     parts = [_fr_plural(moved, "fichier") + " restauré" + ("s" if moved >= 2 else "")]  # noqa: PLR2004
     if skipped:
         parts.append(_fr_plural(skipped, "déjà présent", "déjà présents"))
@@ -5307,7 +5278,7 @@ def restore_trash(target: str | None) -> int:  # noqa: C901
     print(f"Session {root.name} : " + ", ".join(parts) + ".")
     if len(sessions) > 1 and not target:
         print("Autres sessions : " + ", ".join(s.name for s in sessions[:-1]) + " (--restore <dossier>)")
-    return 1 if (moved == 0 and failed) else 0
+    return 1 if failed else 0
 
 
 # --------------------------------------------------------------------------- #
@@ -5856,10 +5827,9 @@ def run_lint(repos: list[Path], policy: dict, args: argparse.Namespace, history:
     rep.project_profiles = [ProjectProfiler(r, markers).detect_profile() for r in repos]
     rep.desktop_compatibility = [DesktopChecker(r).check(rep) for r in repos]
     rep.budget = token_budget(repos[0] if repos else None, bool(args.user or args.user_only), policy, rep)
-    user_roots = [config_dir()] if (args.user or args.user_only) else []
-    dup_roots = user_roots + [r / ".claude" for r in repos]
-    DuplicateFinder.check(user_roots, [r / ".claude" for r in repos], rep)
-    rep.proposals = compute_proposals(dup_roots, repos, policy)
+    user_roots, project_roots = item_folders(repos, bool(args.user or args.user_only))
+    DuplicateFinder.check(user_roots, project_roots, rep)
+    rep.proposals = compute_proposals(user_roots + project_roots, repos, policy)
     for r in repos:
         check_token_levers(r, policy, rep)
         _CLAUDE_FILES.check_repo(r, rep)
@@ -6667,9 +6637,7 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
         dest = trash_root / str(path.resolve()).lstrip("/")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(old, encoding="utf-8")
-        restore.append(
-            f"cp {shlex.quote(str(dest))} {shlex.quote(str(path.resolve()))}  # undo conversion of {path.name.encode('unicode_escape').decode()}"
-        )
+        restore.give_back(dest, path.resolve())
 
     any_applied = failed = False
     for root in roots:
@@ -7015,6 +6983,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         for note in rejected:
             print(f"warning: [flags] {note}", file=sys.stderr)
         ap.set_defaults(**flag_defaults)
+    if isinstance(sys.stdout, io.TextIOWrapper):  # a file name that is not UTF-8 must not stop the report
+        sys.stdout.reconfigure(errors="backslashreplace")
     args = ap.parse_args(argv)
     if args.audit:
         if args.fix or args.full_yes or args.force or args.interactive or args.graphify or args.apply_conversion:
@@ -7201,16 +7171,20 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                 fixed.append(f)
                 seen.add(key)
 
+    def report_failures(current: Report) -> None:
+        for p, msg in failures:
+            current.add("error", "WRITE_FAILED", p, msg)
+
     if args.fix:
         log(1, "starting automatic fix passes")
         rep = fix_passes(rep)
         record_fixed(rep)
-        for p, msg in failures:
-            rep.add("error", "WRITE_FAILED", p, msg)
+        report_failures(rep)
 
     if args.interactive and args.format == "text":
         log(1, "starting interactive review")
         state.interactive_ran = True
+        refused: list[str] = []
         if interactive(
             rep,
             repos,
@@ -7218,11 +7192,16 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             bool(args.user or args.user_only),
             full_yes=args.full_yes,
             allow_deletions=args.allow_deletions,
+            failures=refused,
         ):
             rep = run_lint(repos, policy, args, history, phase="scan after interactive review")
             if args.fix:  # the review (e.g. commands -> skills) unlocks further repairs
+                failures.clear()  # what failed is tried again
                 rep = fix_passes(rep)
                 record_fixed(rep)
+                report_failures(rep)
+        for message in refused:
+            rep.add("error", "WRITE_FAILED", "-i", message)
     if args.graphify:
         log(1, f"starting Graphify for {len(repos)} repositories")
         graphify = shutil.which("graphify")

@@ -14,12 +14,13 @@ from pathlib import Path
 
 from prism_ai_lint._markup import shorten_description
 from prism_ai_lint._reference import safe_model
+from prism_ai_lint._runtime import item_folders, read_text
 from prism_ai_lint.content_validation import CriticalContentValidator
-from prism_ai_lint.fix_applier import FixApplier
 from prism_ai_lint.json_object_file import JsonObjectFile
-from prism_ai_lint.report import Finding, Report
+from prism_ai_lint.report import Finding, Report, printable
 from prism_ai_lint.restore_log import RestoreLog
 from prism_ai_lint.review_mover import ReviewMover
+from prism_ai_lint.review_writer import ReviewWriter
 from prism_ai_lint.terminal_view import Tty
 from prism_ai_lint.tui_services import TuiServices
 
@@ -35,6 +36,7 @@ class TuiApp:
         self.services = services
         self.full_yes = full_yes
         self.allow_deletions = False  # --allow-deletions: without a terminal, --full-yes keeps every file otherwise
+        self.failures: list[str] = []  # why an action failed, for the exit code of the run
         self.debug_log: Callable[[str], None] | None = None
         self.t = Tty(services.home_path)
         self.position: int = 0
@@ -87,6 +89,10 @@ class TuiApp:
         print(f"    · Hooks: {sum(1 for f in report.new_files if 'hooks' in f.parts)}")
         print("  Review --diff to inspect each file before applying.")
 
+    def _home(self, path: object) -> str:
+        """A path to print. Names and texts of a scanned file go through printable: no terminal escape."""
+        return printable(self.services.home_path(str(path)))
+
     def _count(self, action: str) -> None:
         self.done[action] = self.done.get(action, 0) + 1
 
@@ -96,10 +102,8 @@ class TuiApp:
     def _overview(self, report: Report) -> None:  # noqa: C901
         self.t.rule("PROJECT OVERVIEW")
         for profile in report.project_profiles:
-            print(
-                f"  {self.services.home_path(profile['path'])}: {profile['kind']} ({profile['confidence']} confidence)"
-            )
-            print("    Evidence: " + ", ".join(profile.get("signals") or ["no detected signals"]))
+            print(f"  {self._home(profile['path'])}: {profile['kind']} ({profile['confidence']} confidence)")
+            print("    Evidence: " + printable(", ".join(profile.get("signals") or ["no detected signals"])))
         if not report.project_profiles:
             print("  No project profiles available in this scan.")
         print("  Review applies only to the scanned roots; omitted projects were not inspected.")
@@ -109,7 +113,7 @@ class TuiApp:
             tests = "detected" if (repo / "tests").is_dir() else NOT_DETECTED
             ci = "detected" if (repo / ".github" / "workflows").is_dir() else NOT_DETECTED
             docs = "detected" if (repo / "README.md").is_file() else NOT_DETECTED
-            print(f"  {self.services.home_path(str(repo))}: tests {tests}; CI {ci}; README {docs}")
+            print(f"  {self._home(repo)}: tests {tests}; CI {ci}; README {docs}")
         print("  These are filesystem signals, not a verification that tests or CI pass.")
 
         # Expanded readiness checks
@@ -133,7 +137,7 @@ class TuiApp:
         for desktop in report.desktop_compatibility:
             if not desktop["detected"]:
                 continue
-            print(f"  Desktop: {self.services.home_path(desktop['path'])}; " + ", ".join(desktop["frameworks"]))
+            print(f"  Desktop: {self._home(desktop['path'])}; " + ", ".join(desktop["frameworks"]))
             for os_name, state in desktop["os"].items():
                 observed = "observed" if state["ci_runner_observed"] else "not observed"
                 print(f"    {os_name}: CI runner {observed}; runtime compatibility unverified")
@@ -150,7 +154,7 @@ class TuiApp:
         for (severity, category, mode), rows in grouped.items():
             print(f"  {severity.upper()} / {category} / {mode}: {len(rows)}")
             for row in rows[:5]:
-                print(f"    {row['code']} · {self.services.home_path(row['path'])}: {row['next_action']}")
+                print(f"    {row['code']} · {self._home(row['path'])}: {printable(row['next_action'])}")
             if len(rows) > 5:  # noqa: PLR2004
                 print(f"    +{len(rows) - 5} more; use --details or --format json for the complete report")
 
@@ -194,7 +198,7 @@ class TuiApp:
             print("\n-i a besoin d'un vrai terminal (pas d'un pipe) : relance-le directement dans ton shell.")
             return 0
         self._start_session(user_scope)
-        self._inventory(rep, user_scope)
+        self._inventory(rep)
         self._build_sections()
         self._overview(rep)
         self._findings_board()
@@ -224,20 +228,20 @@ class TuiApp:
 
     def _start_session(self, user_scope: bool) -> None:
         self.cfg = self.services.config_dir()
-        self.roots = ([self.cfg] if user_scope else []) + [r / ".claude" for r in self.repos]
+        self.user_roots, self.project_roots = item_folders(self.repos, user_scope)
+        self.roots = self.user_roots + self.project_roots
         self.restore = RestoreLog.new_session()
         self.trash_root = self.restore.script.parent
         self.done: dict[str, int] = {}
 
-    def _inventory(self, rep: Report, user_scope: bool) -> None:
+    def _inventory(self, rep: Report) -> None:
         # ---- inventory
-        groups = self.services.session_duplicates([self.cfg] if user_scope else [], [r / ".claude" for r in self.repos])
+        groups = self.services.session_duplicates(self.user_roots, self.project_roots)
         self.families = [(w, m) for w, m in groups if w == "DUP_SIMILAR" and self.services.is_generated_family(m)]
         self.dups = [(w, m) for w, m in groups if (w, m) not in self.families]
         order = {"DUP_EXACT": 0, "DUP_NAME": 1, "DUP_SIMILAR": 2}
         self.dups.sort(key=lambda g: (order[g[0]], -len(g[1])))
         self.props = self.services.compute_proposals(self.roots, self.repos, self.policy)
-        self.limit = self.policy["tokens"]["skill_description_chars"]
         self._description_inventory()
         self.agent_models = self.services.readonly_mechanical_agents(list(self.roots))
         self.udata = self.services.load_json_file(self.cfg / "settings.json")
@@ -250,15 +254,19 @@ class TuiApp:
         self.long_desc = []
         self.long_desc_ro = 0  # read-only skills skipped (symlinked / synced stores)
         for r in self.roots:
+            limit = self._description_limit(r)
             for sk in sorted(r.glob("skills/*/SKILL.md")):
                 meta = self.services.frontmatter_of(sk)
-                if len((meta or {}).get("description", "")) > self.limit and (meta or {}).get(
+                if len((meta or {}).get("description", "")) > limit and (meta or {}).get(
                     "disable-model-invocation", ""
                 ).lower() not in ("true", "yes", "on", "1"):
                     if self.services._writable(sk):
                         self.long_desc.append(sk)
                     else:
                         self.long_desc_ro += 1
+
+    def _description_limit(self, path: Path) -> int:
+        return int(self.services.policy_for(path, self.policy)["tokens"]["skill_description_chars"])
 
     def _build_sections(self) -> None:
         self.sections = [
@@ -297,7 +305,8 @@ class TuiApp:
     def _failure(self, error: Exception) -> None:
         if self.debug_log:
             self.debug_log(repr(error))
-        print(f"  {self.t.red}Action failed: {error}{self.t.r}")
+        print(f"  {self.t.red}Action failed: {printable(str(error))}{self.t.r}")
+        self.failures.append(f"review action failed: {error}")
         self._count("failed actions")
 
     def _review_duplicates(self) -> None:
@@ -321,7 +330,7 @@ class TuiApp:
     def _duplicate_group(self, n: int, why: str, members: list[dict], auto_all: bool) -> str:
         remove, reason = self.services.advice(why, members)
         label = {"DUP_EXACT": "copies identiques", "DUP_NAME": "même nom", "DUP_SIMILAR": "quasi-doublons"}[why]
-        if auto_all and remove:
+        if auto_all and remove and (not self.full_yes or self._deletions_allowed()):
             self._remove_duplicates(members, remove)
             return ""
         self._render_duplicates(n, label, members, remove, reason)
@@ -348,7 +357,7 @@ class TuiApp:
                 continue
             self.services._trash(path, self.trash_root, self.restore)
             self._count("doublons retirés")
-            print(f"  {self.t.grn}Removed{self.t.r} {self.t.short(str(path), self.t.width - 12)}")
+            print(f"  {self.t.grn}Removed{self.t.r} {printable(self.t.short(str(path), self.t.width - 12))}")
 
     def _deletions_allowed(self) -> bool:
         """An unattended --full-yes (CI, cron) removes files only when the run asked for it explicitly."""
@@ -381,6 +390,7 @@ class TuiApp:
         print(
             f"\n{self.t.b}[{n}/{len(self.dups)}] {label}{self.t.r} · {self.services._fr_plural(len(members), members[0]['kind'])}"
         )
+        members = [m | {"desc": printable(m["desc"]), "name": printable(m["name"])} for m in members]
         descs = [m["desc"] for m in members]
         pre, suf = self.services._affixes(descs)
         if len(pre) + len(suf) > 30:  # noqa: PLR2004
@@ -394,7 +404,7 @@ class TuiApp:
             print(
                 f"  {mark} {self.t.b}{i + 1:>2}{self.t.r} {m['name']:<{wname}}  {self.services._scope_of(m):<11} "
                 f"{m['lines']:>4} l.  {mtime}  "
-                f"{self.t.dim}{self.t.short(str(m['path']), self.t.width - wname - 40)}{self.t.r}"
+                f"{self.t.dim}{printable(self.t.short(str(m['path']), self.t.width - wname - 40))}{self.t.r}"
             )
             if var.strip():
                 print(f"       {self.t.dim}{var.strip()[: self.t.width - 8]}{self.t.r}")
@@ -420,10 +430,10 @@ class TuiApp:
             stem = os.path.commonprefix(names).rstrip("-_") or names[0]
             toks = sum((len(m["desc"]) + 40) // 4 for m in members)
             print(
-                f"\n{self.t.b}[{n}/{len(self.families)}] {stem}-*{self.t.r} · "
+                f"\n{self.t.b}[{n}/{len(self.families)}] {printable(stem)}-*{self.t.r} · "
                 f"{self.services._fr_plural(len(members), members[0]['kind'])} · ~{toks} tokens/session"
             )
-            print("  " + ", ".join(nm[len(stem) :].lstrip("-_") or nm for nm in names))
+            print("  " + printable(", ".join(nm[len(stem) :].lstrip("-_") or nm for nm in names)))
             ans = (
                 "p"
                 if self.full_yes
@@ -441,7 +451,7 @@ class TuiApp:
 
     def _family_action(self, members: list[dict], stem: str, answer: str) -> None:
         if answer == "p":
-            print("     " + self.services._family_to_plugin(members, stem, self.policy, self.restore))
+            print("     " + printable(self.services._family_to_plugin(members, stem, self.policy, self.restore)))
             self._count("familles transformées en plugin")
         elif answer == "k":
             self._park([Path(member["path"]) for member in members])
@@ -456,6 +466,12 @@ class TuiApp:
             root = next(root for root in self.roots if item.is_relative_to(root))
             moves[item] = root / "parked" / item.relative_to(root)
         ReviewMover(self.services.ensure_in_scope, self.restore).move(moves)
+
+    def _park_pack(self, proposal: dict) -> None:
+        """Set the agents of a pack aside. Not its folder: that one can hold another pack."""
+        self._park(proposal["files"])
+        mover = ReviewMover(self.services.ensure_in_scope, self.restore)
+        mover.remove_emptied({file.parent for file in proposal["files"]}, proposal["root"] / "agents")
 
     def _review_proposals(self) -> None:
         self._section_rule(f"RESTRUCTURATIONS ({len(self.props)})")
@@ -480,11 +496,22 @@ class TuiApp:
                 print(f"\n{self.t.dim}{explain[kind]}{self.t.r}")
                 last_kind = kind
             gain = f"~{proposal['gain']} tokens/session" if proposal["gain"] else "per-use"
-            print(f"[{number}/{len(self.props)}] {self.services.proposal_fr(proposal)} ({gain})")
+            print(f"[{number}/{len(self.props)}] {printable(self.services.proposal_fr(proposal))} ({gain})")
+            if self._already_moved(proposal):
+                print("  Un choix précédent de cette revue a déjà déplacé ces fichiers : rien à faire.")
+                self._count(SKIPPED_PROPOSALS)
+                continue
             answer = self._proposal_answer(kind, accept_kind, skip_kind)
             if answer.lower() == "q":
                 break
             self._proposal_action(proposal, answer)
+
+    @staticmethod
+    def _already_moved(proposal: dict) -> bool:
+        if proposal["kind"] == "design-skeleton":  # its file does not exist yet
+            return False
+        items = proposal.get("dirs") or proposal.get("files") or [proposal["path"]]
+        return not all(os.path.lexists(item) for item in items)
 
     def _proposal_answer(self, kind: str, accept: set[str], skip: set[str]) -> str:
         if self.full_yes:
@@ -507,7 +534,7 @@ class TuiApp:
     def _proposal_action(self, proposal: dict, answer: str) -> None:
         try:
             if proposal["kind"] == "agent-pack" and answer.lower() == "k":
-                self._park([proposal["path"]])
+                self._park_pack(proposal)
                 self._count("packs mis de côté")
             elif answer.lower() in ("o", "y"):
                 self._apply_reviewed_proposal(proposal)
@@ -526,6 +553,7 @@ class TuiApp:
         if critical and not self._approve_edits(edits, critical):
             self._count("critical proposals refused")
             return
+        steps = len(self.restore)
         result = self.services.apply_proposal(
             proposal,
             self.policy,
@@ -533,8 +561,8 @@ class TuiApp:
             self.trash_root,
             expected_edits=edits if critical else None,
         )
-        print(f"     {self.t.grn}{result}{self.t.r}")
-        self._count("restructurations appliquées")
+        print(f"     {self.t.grn}{printable(result)}{self.t.r}")
+        self._count("restructurations appliquées" if len(self.restore) > steps else SKIPPED_PROPOSALS)
 
     def _approve_edits(self, edits: dict[Path, tuple[str, str]], critical: list[Path]) -> bool:
         self.t.rule("CRITICAL CONTENT VALIDATION")
@@ -547,8 +575,8 @@ class TuiApp:
                     tofile=f"after/{self.services.home_path(str(path))}",
                 )
             )
-            print(self.services.redact(difference))
-        print("  Critical files: " + ", ".join(self.services.home_path(str(path)) for path in critical))
+            print(printable(self.services.redact(difference)))
+        print("  Critical files: " + ", ".join(self._home(path) for path in critical))
         if self.full_yes:
             return True
         answer = self.services._ask(
@@ -577,17 +605,21 @@ class TuiApp:
 
     def _review_agent_models(self) -> None:
         self._section_rule(f"MODÈLE DES SOUS-AGENTS ({len(self.agent_models)})")
-        model = safe_model(self.policy["tokens"].get("subagent_model", "haiku"), "haiku")
+        model = self._subagent_model(self.policy)
         print(
             f"  {self.t.dim}Ces sous-agents lisent sans écrire et n'ont pas de modèle : ils héritent du modèle "
             f"principal. Un modèle plus petit ({model}, réglable dans [tokens] subagent_model) coûte moins. "
             f"Jamais appliqué automatiquement : c'est un choix de qualité.{self.t.r}"
         )
         for number, path in enumerate(self.agent_models, 1):
+            if not path.exists():  # an earlier choice of this review took it
+                continue
+            model = self._subagent_model(self.services.policy_for(path, self.policy))
             text = self.services.read_text(path) or ""
-            desc = (self.services.split_frontmatter(text)[0] or {}).get("description", "")
+            desc = printable((self.services.split_frontmatter(text)[0] or {}).get("description", ""))
             print(
-                f"\n{self.t.b}[{number}/{len(self.agent_models)}] {path.stem}{self.t.r} {self.t.dim}{desc[:120]}{self.t.r}"
+                f"\n{self.t.b}[{number}/{len(self.agent_models)}] {printable(path.stem)}{self.t.r} "
+                f"{self.t.dim}{desc[:120]}{self.t.r}"
             )
             ans = (
                 "" if self.full_yes else self.services._ask(f"  o = model: {model} · Entrée = passer · q = fin : ", "")
@@ -604,19 +636,26 @@ class TuiApp:
                 continue
             self._count("modèles de sous-agents")
 
+    @staticmethod
+    def _subagent_model(policy: dict) -> str:
+        return safe_model(policy["tokens"].get("subagent_model", "haiku"), "haiku")
+
     def _short_description(self, desc: str) -> str:
         return shorten_description(desc, self.limit)
 
     def _review_description(self, n: int, sk: Path) -> bool:
+        if not sk.exists():  # an earlier choice of this review took it
+            return True
+        self.limit = self._description_limit(sk)
         text = self.services.read_text(sk) or ""
         desc = (self.services.split_frontmatter(text)[0] or {}).get("description", "")
         proposal = self._short_description(desc)
         print(
-            f"\n{self.t.b}[{n}/{len(self.long_desc)}] {sk.parent.name}{self.t.r} {self.t.dim}{len(desc)} → "
+            f"\n{self.t.b}[{n}/{len(self.long_desc)}] {printable(sk.parent.name)}{self.t.r} {self.t.dim}{len(desc)} → "
             f"{len(proposal)} caractères{self.t.r}"
         )
-        print(f"  {self.t.dim}avant :{self.t.r} {desc[:200]}{'…' if len(desc) > 200 else ''}")  # noqa: PLR2004
-        print(f"  {self.t.grn}après :{self.t.r} {proposal}")
+        print(f"  {self.t.dim}avant :{self.t.r} {printable(desc[:200])}{'…' if len(desc) > 200 else ''}")  # noqa: PLR2004
+        print(f"  {self.t.grn}après :{self.t.r} {printable(proposal)}")
         ans = (
             "o" if self.full_yes else self.services._ask("  o = appliquer · Entrée = passer · q = fin : ", "")
         ).lower()
@@ -640,13 +679,8 @@ class TuiApp:
     def _write_text(self, path: Path, new: str, old: str | None = None) -> None:
         """Back up then write path. With old given, refuse (OSError) when the file no longer holds
         the text the proposal was computed from: a concurrent edit is never overwritten (F-017)."""
-        self.services.ensure_in_scope(path)
-        if old is not None and (why := FixApplier.changed_since(path, old)):
-            raise OSError(f"{path}: {why}; review it again")
-        saved = self.services.backup([path])
-        snapshot = saved / str(path.resolve()).lstrip("/")
-        self.restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(path))}")
-        path.write_text(new, encoding="utf-8")
+        before = read_text(path) or "" if old is None else old
+        ReviewWriter(self.services.ensure_in_scope, self.restore).write({path: (before, new)})
 
     def _review_misc(self) -> None:
         self._section_rule("MODÈLE ET MCP")
@@ -658,13 +692,15 @@ class TuiApp:
 
     def _is_heavy_default(self, model: str) -> bool:
         """True when the default model matches a heavy entry of the policy ([tokens] heavy_models)."""
-        heavy = [h.lower() for h in self.policy["tokens"].get("heavy_models", ["opus", "fable"])]
-        return any(h in model.lower() for h in heavy)
+        policy = self.services.policy_for(self.cfg, self.policy)
+        heavy = [str(entry).strip().lower() for entry in policy["tokens"].get("heavy_models", ["opus", "fable"])]
+        return any(entry and entry in model.lower() for entry in heavy)
 
     def _review_model(self) -> None:
-        preferred = safe_model(self.policy["tokens"].get("preferred_model", "sonnet"), "sonnet")
+        policy = self.services.policy_for(self.cfg, self.policy)
+        preferred = safe_model(policy["tokens"].get("preferred_model", "sonnet"), "sonnet")
         print(
-            f"Modèle par défaut : {self.t.b}{self.udata['model']}{self.t.r}. "
+            f"Modèle par défaut : {self.t.b}{printable(str(self.udata.get('model', '')))}{self.t.r}. "
             "Ce modèle sert à chaque session et aux subagents qui en héritent."
         )
         if not self.full_yes and (
@@ -681,8 +717,7 @@ class TuiApp:
             settings.data["model"] = preferred
             self._write_text(settings.path, self.services.dump_json(settings.data), old=settings.text)
         except OSError as error:
-            print(f"  ! {error}")
-            self._count(SKIPPED_ACTIONS)
+            self._failure(error)
             return
         self._count("modèle changé")
 
@@ -691,7 +726,7 @@ class TuiApp:
         if not match:
             return
         command = match.group(1)
-        print(f"Serveur MCP proposé : {self.t.b}{command}{self.t.r}")
+        print(f"Serveur MCP proposé : {self.t.b}{printable(command)}{self.t.r}")
         if self.full_yes:
             self._count(SKIPPED_ACTIONS)
             return
@@ -716,7 +751,8 @@ class TuiApp:
             print("  aucune modification")
         if self.restore:
             print(
-                f"\n  Pour tout annuler : {self.t.cyan}{self.services.home_path(str(self.restore.script))}{self.t.r}  (run this script to undo edits and moves)"
+                f"\n  Pour tout annuler : {self.t.cyan}{self._home(self.restore.script)}{self.t.r}  (run this script "
+                "to undo the edits and moves of this review; the repairs of --fix have their own backup)"
             )
         return sum(
             v

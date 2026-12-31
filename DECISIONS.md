@@ -4,16 +4,23 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
-## D-058 · A review action is checked as a whole, then moves, and its undo runs backwards
-Every move of the `-i` review goes through `ReviewMover`: sources, destinations, write scope (D-051) and the registry
-files of a plugin are all checked before the first move, so a refused action leaves every item in place and the review
-goes on. Nothing is replaced: a taken name gets another name or a refusal. A JSON file to rewrite is read by
-`JsonObjectFile`, which refuses anything but an object. `restore.sh` runs the last action first and also takes back the
-plugin registration. **Why:** through a linked folder the review moved files out of the scan. An unreadable
-`settings.json` was taken for an empty one and written back without its `deny` rules. Two sections of one title lost
-one of them. With the undo commands in the order of the actions, a file changed twice did not come back. A folder name
-with a quote ran as a command in `restore.sh`. **Reverse when:** never for the checks; the marketplace part can go
-once Claude Code offers its own way to park skills and agents.
+## D-058 · A review action is checked as a whole, and its undo is on disk before it
+Every change of the `-i` review goes through `ReviewMover` (items) or `ReviewWriter` (texts). Sources, destinations,
+write scope (D-051), access rights, the new text and the registry files of a plugin are all checked before the first
+change, so a refused action leaves everything in place and the review goes on. Nothing is replaced: a taken name gets
+another name or a refusal. A JSON file to rewrite is read by `JsonObjectFile`, which refuses anything but an object.
+The undo command is in `restore.sh` before the change it undoes. The script runs the last action first, leaves alone a
+place that holds something else since then, and keeps each text that it replaces. **Why:** through a linked folder the
+review moved files out of the scan. An unreadable `settings.json` was taken for an empty one and written back without
+its `deny` rules. Two sections of one title lost one of them. With the undo commands in the order of the actions, a file
+changed twice did not come back. A folder name with a quote ran as a command in `restore.sh`.
+
+A scanned repository can be hostile, so it decides nothing about the files of the user. A link that it ships must not
+lead out of it, for `--fix` as for `-i` (`WriteScope`): the config dir of the user is a write root too, and a linked
+`.claude` had it rewritten. Its policy file counts for that repository only; the review reads the thresholds, models and
+marketplace name for the files of the user from `--policy`, from a scanned home or config folder, else from the built-in
+defaults (`policy_for`). **Cost:** a link from one scanned repository into another one is refused too. **Reverse when:**
+never for the checks; the marketplace part can go once Claude Code offers its own way to park skills and agents.
 
 ## D-057 · A grant that Claude Code ignores is reported, never made to work
 `Write(src/**)`, `Bash(git:* log)`, `LS` or `Bash(rtk x)` for a command rtk does not rewrite grant nothing in `allow`.

@@ -15,7 +15,7 @@ class LocalMarketplace:
     KEBAB = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
     def __init__(self, policy: dict) -> None:
-        # The policy comes from the scanned project: only a plain kebab-case name may reach the user's settings.
+        # The policy may come from a scanned project: only a plain kebab-case name may reach the user's settings.
         name = str(policy["restructure"]["marketplace_name"])
         self.name = name if self.KEBAB.fullmatch(name) else "personal"
         self.folder = config_dir() / "local-marketplace"
@@ -52,7 +52,15 @@ class LocalMarketplace:
         known = settings.data.setdefault("extraKnownMarketplaces", {})
         if not isinstance(known, dict):
             raise OSError(f"{settings.path}: 'extraKnownMarketplaces' is not an object; repair it first")
+        ours = {"source": {"source": "directory", "path": str(self.folder)}}
         if self.name in known:
+            source = known[self.name].get("source") if isinstance(known[self.name], dict) else None
+            path = source.get("path") if isinstance(source, dict) else None
+            if not isinstance(path, str) or Path(path).expanduser().resolve() != self.folder.resolve():
+                raise OSError(
+                    f"{settings.path}: the marketplace {self.name!r} leads elsewhere than {self.folder}; "
+                    "choose another [restructure] marketplace_name in your own policy file (--policy)"
+                )
             return {}
-        known[self.name] = {"source": {"source": "directory", "path": str(self.folder)}}
+        known[self.name] = ours
         return settings.edit()

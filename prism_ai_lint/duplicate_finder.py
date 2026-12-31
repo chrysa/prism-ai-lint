@@ -129,13 +129,6 @@ based work works working user users project projects""".split()
         """The member worth keeping among near-duplicates: the richest description, then the shortest path."""
         return min(members, key=lambda m: (-len(m["desc"]), len(str(m["path"])), str(m["path"])))
 
-    @staticmethod
-    def removable(members: list[dict], remove: list[int]) -> list[int]:
-        """The positions of remove, without the copies that a kept link leads to: it would lead nowhere."""
-        kept = [m["file"].resolve() for i, m in enumerate(members) if i not in remove]
-        places = {i: members[i]["path"].parent.resolve() / members[i]["path"].name for i in remove}
-        return [i for i in remove if not any(file.is_relative_to(places[i]) for file in kept)]
-
     @classmethod
     def _follows(cls, body: str, template: str) -> bool:
         a, b = set(body.split()), set(template.split())

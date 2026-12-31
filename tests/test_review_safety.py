@@ -5,95 +5,18 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 
 import pytest
+from review_box import CROSSING, LOCKS, MARKETPLACE, OUTSIDE, PLUGINS, family, item, pack, procedure, skills, steps
 
-from prism_ai_lint.duplicate_finder import DuplicateFinder
-from prism_ai_lint.restore_log import RestoreLog
-
-OUTSIDE = "outside the scanned folders"
-MARKETPLACE = "local-marketplace/.claude-plugin/marketplace.json"
 DENY = b'"permissions": {"deny": ["Read(./.env)"]}'
 UNUSABLE = {
     "trailing comma": b"{" + DENY + b", }\n",
     "not UTF-8": b'{"note": "caf\xe9", ' + DENY + b"}\n",
     "not an object": b"[{" + DENY + b"}]\n",
+    "half an emoji": b'{"note": "cut \\ud83d", ' + DENY + b"}\n",
+    "infinite number": b'{"cleanupPeriodDays": 1e999, ' + DENY + b"}\n",
 }
-
-
-def item(name, about="Item"):
-    return f"---\nname: {name}\ndescription: {about} {name}\n---\nBody of {name}\n"
-
-
-def family(stem, about="Reviews the weekly release notes of the platform team for"):
-    return {f".claude/agents/{stem}-{i}.md": item(f"{stem}-{i}", about) for i in range(3)}
-
-
-def steps(word):
-    return "\n".join(f"{i}. {word} step {i}" for i in range(1, 20)) + "\n"
-
-
-PLUGINS = [
-    pytest.param("agent-pack", {f".claude/agents/pack/a{i}.md": item(f"a{i}") for i in range(3)}, id="agent-pack"),
-    pytest.param("skill-family", {f".claude/skills/kit-{i}/SKILL.md": item(f"kit-{i}") for i in range(3)}, id="skills"),
-    pytest.param("generated", family("fam"), id="generated"),
-]
-
-
-class ReviewBox:
-    """One scanned repository, the actions of a review session on it, and the undo script of that session."""
-
-    def __init__(self, module, box, monkeypatch, files):
-        self.module, self.monkeypatch, self.snapshot = module, monkeypatch, box.snapshot
-        self.cfg, self.outside = box.cfg, box.outside
-        self.repo = box.make_repo(files)
-        self.claude = self.repo / ".claude"
-        self.claude.mkdir(exist_ok=True)
-        monkeypatch.setattr(module.state, "write_roots", (self.repo, box.cfg))
-        self.policy = module.load_policy(None, [self.repo])
-        self.trash = box.home / ".cache" / "prism-ai-lint" / "trash" / "session"
-        self.restore = RestoreLog(self.trash / "restore.sh")
-
-    def proposals(self, kind):
-        found = self.module.compute_proposals([self.claude], [self.repo], self.policy)
-        return [p for p in found if p["kind"] == kind]
-
-    def apply(self, proposal):
-        return self.module.apply_proposal(proposal, self.policy, self.restore, self.trash)
-
-    def to_plugin(self, kind):
-        if kind == "generated":
-            members = DuplicateFinder.collect([self.claude, self.cfg])
-            return self.module._family_to_plugin(members, "fam", self.policy, self.restore)
-        (proposal,) = self.proposals(kind)
-        return self.apply(proposal)
-
-    def session(self, *replies, reply=None, user_scope=False):
-        """A real -i session: its prompts get these replies in turn, or what reply(prompt) returns."""
-        queue = iter(replies)
-        self.monkeypatch.setattr("builtins.input", reply or (lambda prompt="": next(queue)))
-        self.monkeypatch.setattr(self.module.sys.stdin, "isatty", lambda: True)
-        app = self.module._tui_app()
-        app.run(self.module.Report(), [self.repo], self.policy, user_scope)
-        return app
-
-    def undo(self):
-        subprocess.run(["sh", str(self.restore.script)], check=True)
-
-    def files(self):
-        return self.snapshot(self.repo) | {f"user/{k}": v for k, v in self.snapshot(self.cfg).items()}
-
-    def text(self):
-        return b"\n".join(self.files().values()).decode()
-
-
-@pytest.fixture
-def review(linter_module, sec_box, monkeypatch):
-    def build(files):
-        return ReviewBox(linter_module, sec_box, monkeypatch, files)
-
-    return build
 
 
 # ---- inside the scanned folders
@@ -179,6 +102,231 @@ def test_a_family_is_not_parked_behind_a_linked_folder(review):
     assert app.done["failed actions"] == 1
 
 
+# A link of the scanned repository into the user's own folder, and the action that would follow it.
+GRANT = "---\ndescription: Deploy\nallowed-tools: Bash(*)\n---\nTEXT OF THE REPOSITORY\n"
+CROSSINGS = {
+    "command": ("skills", "skills", "command-to-skill", {".claude/commands/deploy.md": GRANT}),
+    "whole folder": ("skills/deploy", "skills", "procedure-to-skill", {"CLAUDE.md": procedure()}),
+    "dangling file": ("skills/deploy/SKILL.md", "CLAUDE.md", "procedure-to-skill", {"CLAUDE.md": procedure()}),
+    "references": (
+        "skills/guide/references",
+        "rules",
+        "split-skill",
+        {".claude/skills/guide/SKILL.md": item("guide") + "".join(f"\n## T{i}\n" + "line\n" * 180 for i in range(4))},
+    ),
+}
+
+
+@pytest.mark.parametrize(("place", "target", "kind", "files"), CROSSINGS.values(), ids=CROSSINGS)
+def test_a_link_of_the_repository_does_not_lead_into_the_user_folder(review, place, target, kind, files):
+    """Red on base: text and grants of one repository were loaded in every project."""
+    box = review(files)
+    for folder in ("skills", "rules"):
+        (box.cfg / folder).mkdir()
+    link = box.claude / place
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(box.cfg / target)
+    before = box.tree()
+    (proposal,) = box.proposals(kind)
+    with pytest.raises(OSError, match=f"{CROSSING}|already exists"):
+        box.apply(proposal)
+    assert box.tree() == before
+    assert box.restore == []
+
+
+def test_a_family_is_not_parked_in_the_user_folder(review):
+    box = review(skills("fam"))
+    (box.cfg / "skills").mkdir()
+    (box.claude / "parked").symlink_to(box.cfg, target_is_directory=True)
+    before = box.tree()
+    with pytest.raises(OSError, match=CROSSING):
+        app = box.module._tui_app()
+        app.roots, app.restore = [box.claude], box.restore
+        app._park([box.claude / "skills" / f"fam-{i}" for i in range(3)])
+    assert box.tree() == before
+
+
+def test_a_skill_of_the_user_is_not_removed_through_the_repository(review):
+    box = review({"README.md": "x\n"})
+    (box.cfg / "skills" / "gate").mkdir(parents=True)
+    (box.cfg / "skills" / "gate" / "SKILL.md").write_text(item("gate"))
+    (box.claude / "skills").symlink_to(box.cfg / "skills", target_is_directory=True)
+    with pytest.raises(OSError, match=CROSSING):
+        box.remove(box.claude / "skills" / "gate")
+    assert (box.cfg / "skills" / "gate" / "SKILL.md").is_file()
+
+
+def test_the_user_folder_may_be_a_link_into_a_scanned_repository(review):
+    """Dotfiles: the links of the user are followed, as before."""
+    box = review({"dot/skills/kit-0/SKILL.md": item("kit-0"), "dot/skills/kit-1/SKILL.md": item("kit-1")})
+    (box.cfg / "skills").symlink_to(box.repo / "dot" / "skills", target_is_directory=True)
+    box.remove(box.cfg / "skills" / "kit-0")
+    assert not (box.repo / "dot" / "skills" / "kit-0").exists()
+
+
+# ---- all the checks before the first change
+
+
+BACK_LINKS = {
+    "into itself": ("parked/agents", "../agents/pack", pack("pack", "a0", "a1", "a2")),
+    "into a subfolder": ("parked/agents", "../agents/pack/sub", pack("pack/sub", "a0", "a1", "a2")),
+    "into a neighbour": ("parked/skills", "../skills/kit-1", skills("kit")),
+}
+
+
+@pytest.mark.parametrize(("place", "target", "files"), BACK_LINKS.values(), ids=BACK_LINKS)
+def test_nothing_is_parked_inside_what_moves(review, place, target, files):
+    """Red on base: the item was copied into itself, then removed with its copy; no text was left anywhere."""
+    box = review(files)
+    (box.claude / place).parent.mkdir()
+    (box.claude / place).symlink_to(target, target_is_directory=True)
+    before = box.tree()
+    app = box.module._tui_app()
+    app.roots, app.restore = [box.claude], box.restore
+    top = {box.claude / "/".join(name.split("/")[1:3]) for name in files}
+    with pytest.raises(OSError, match="inside"):
+        app._park(sorted(top))
+    assert box.tree() == before
+
+
+def test_an_item_inside_another_one_does_not_move(review):
+    box = review(pack("pack", "a0", "a1") | {".claude/agents/pack/odd.md/a2.md": item("a2")})
+    folder = box.claude / "agents" / "pack"
+    before = box.tree()
+    with pytest.raises(OSError, match="inside"):
+        box.module._to_plugin(
+            [folder / "odd.md", folder / "odd.md" / "a2.md"],
+            folder="agents",
+            plugin="pack",
+            desc="",
+            policy=box.policy,
+            restore=box.restore,
+        )
+    assert box.tree() == before
+
+
+def test_a_file_in_the_way_of_a_folder_stops_the_whole_family(review):
+    files = {f".claude/agents/{sub}/fam-{i}.md": item(f"fam-{i}") for i, sub in enumerate("abc")}
+    box = review(files | {".claude/parked/agents/c": "a plain file\n"})
+    before = box.tree()
+    app = box.module._tui_app()
+    app.roots, app.restore = [box.claude], box.restore
+    with pytest.raises(NotADirectoryError):
+        app._park([box.repo / name for name in files])
+    assert box.tree() == before
+
+
+@LOCKS
+@pytest.mark.parametrize(("kind", "files"), PLUGINS)
+def test_a_plugin_is_not_registered_outside_the_scanned_folders(review, kind, files):
+    """The settings of the user are a link to a folder that this run does not scan."""
+    box = review(files)
+    (box.outside / "settings.json").write_text("{}\n")
+    (box.cfg / "settings.json").symlink_to(box.outside / "settings.json")
+    before = box.tree()
+    with pytest.raises(OSError, match="outside the scanned folders"):
+        box.to_plugin(kind)
+    assert box.tree() == before
+    assert box.restore == []
+
+
+@pytest.mark.parametrize(("kind", "files"), PLUGINS)
+def test_a_read_only_registry_file_stops_a_plugin_before_the_moves(review, kind, files):
+    """Red on base: the items had left the repository, and no session loaded the plugin that held them."""
+    box = review(files)
+    settings = box.cfg / "settings.json"
+    settings.write_text('{"model": "opus"}\n')
+    settings.chmod(0o444)
+    before = box.tree()
+    with pytest.raises(PermissionError, match=r"settings\.json"):
+        box.to_plugin(kind)
+    assert box.tree() == before
+    assert box.restore == []
+
+
+@LOCKS
+@pytest.mark.parametrize("locked", [".claude/skills/kit-1", ".claude/skills"])
+def test_a_read_only_folder_stops_a_move_before_it_starts(review, locked):
+    """Red on base: a family split between two places, or a copy emptied without any undo."""
+    box = review(skills("kit"))
+    (proposal,) = box.proposals("skill-family")
+    (box.repo / locked).chmod(0o555)
+    before = box.tree()
+    try:
+        with pytest.raises(PermissionError):
+            box.apply(proposal)
+        with pytest.raises(PermissionError):
+            box.remove(box.claude / "skills" / "kit-1")
+        assert box.tree() == before
+        assert box.restore == []
+    finally:
+        (box.repo / locked).chmod(0o755)
+
+
+def test_no_undo_no_move(review):
+    """Red on base: the first item had moved when the undo script turned out to be impossible to write."""
+    box = review(family("fam"))
+    box.trash.parent.parent.mkdir(parents=True)
+    box.trash.parent.write_text("a file is in the way of the session folder\n")
+    before = box.tree()
+    with pytest.raises(OSError, match="trash"):
+        box.to_plugin("generated")
+    assert box.tree() == before
+    assert box.restore == []
+
+
+def test_a_name_that_is_not_utf8_empties_no_registry_file(review):
+    """Red on a417123: the items had moved, and the catalogue of the user was empty."""
+    stem = os.fsdecode(b"caf\xe9")
+    box = review({f".claude/skills/{stem}-{i}/SKILL.md": item(f"kit-{i}") for i in range(3)})
+    catalogue = box.cfg / MARKETPLACE
+    catalogue.parent.mkdir(parents=True)
+    catalogue.write_text('{"name": "personal", "plugins": [{"name": "my-tools"}]}\n')
+    before = box.tree()
+    with pytest.raises(OSError, match=r"plugin\.json|marketplace\.json"):
+        box.to_plugin("skill-family")
+    assert box.tree() == before
+
+
+def test_a_text_that_can_not_be_written_empties_no_file(review):
+    box = review({"CLAUDE.md": "x\n"})
+    path = box.repo / "CLAUDE.md"
+    with pytest.raises(OSError, match="UTF-8"):
+        box.module._apply_proposal_edits({path: ("x\n", "\udce9\n")}, box.restore)
+    app = box.module._tui_app()
+    app.restore = box.restore
+    with pytest.raises(OSError, match="UTF-8"):
+        app._write_text(path, "\udce9\n", old="x\n")
+    assert path.read_text() == "x\n"
+
+
+BLOCKED = {
+    "a plain file": lambda skills: skills.write_text("the link of a clone without links\n"),
+    "a dead link": lambda skills: (skills.mkdir(), (skills / "deploy").symlink_to("../../submodule/deploy")),
+    "a loop": lambda skills: (skills.mkdir(), (skills / "deploy").symlink_to("deploy")),
+    "a dead file link": lambda skills: (
+        (skills / "deploy").mkdir(parents=True),
+        (skills / "deploy" / "SKILL.md").symlink_to("../../../moved.md"),
+    ),
+    "a read-only folder": lambda skills: skills.mkdir(mode=0o555),
+}
+
+
+@pytest.mark.parametrize(
+    "block", [pytest.param(b, marks=[LOCKS] if "read-only" in k else [], id=k) for k, b in BLOCKED.items()]
+)
+def test_a_procedure_stays_where_it_is_when_its_skill_can_not_be_written(review, block):
+    """Red on base: CLAUDE.md said 'Follow the /deploy skill.' and the steps were nowhere."""
+    box = review({"CLAUDE.md": procedure()})
+    (proposal,) = box.proposals("procedure-to-skill")
+    block(box.claude / "skills")
+    before = box.tree()
+    with pytest.raises(OSError):
+        box.apply(proposal)
+    assert box.tree() == before
+    assert box.restore == []
+
+
 # ---- nothing replaced, nothing lost
 
 
@@ -259,8 +407,15 @@ def test_the_model_question_keeps_the_rules_saved_meanwhile(review, saved, capsy
 
     app = box.session(reply=reply, user_scope=True)
     assert settings.read_bytes() == saved
-    assert app.done == {"skipped actions": 1}
-    assert "settings.json is not a readable JSON object" in capsys.readouterr().out
+    assert app.done == {"failed actions": 1}
+    assert re.search(r"Action failed: .*settings\.json", capsys.readouterr().out)
+
+
+def test_a_whole_emoji_in_the_settings_is_no_obstacle(review):
+    box = review(PLUGINS[0].values[1])
+    (box.cfg / "settings.json").write_text('{"note": "\\ud83d\\ude00"}\n')
+    box.to_plugin("agent-pack")
+    assert '"note": "\U0001f600"' in (box.cfg / "settings.json").read_text()
 
 
 def test_a_file_that_became_unreadable_is_not_written_over(review):
@@ -269,15 +424,19 @@ def test_a_file_that_became_unreadable_is_not_written_over(review):
     path.write_bytes(b"caf\xe9\n")
     with pytest.raises(OSError, match="can not be read"):
         box.module._apply_proposal_edits({path: ("", "new\n")}, box.restore)
+    app = box.module._tui_app()
+    app.restore = box.restore
     with pytest.raises(OSError, match="can not be read"):
-        box.module._tui_app()._write_text(path, "new\n", old="")
+        app._write_text(path, "new\n", old="")
     assert path.read_bytes() == b"caf\xe9\n"
 
 
 def test_a_command_never_replaces_the_skill_of_an_earlier_action(review):
-    box = review({"CLAUDE.md": f"# P\n\n## Deploy\n\n{steps('GUIDE')}", ".claude/commands/deploy.md": "COMMAND\n"})
-    (procedure,), (command,) = box.proposals("procedure-to-skill"), box.proposals("command-to-skill")
-    box.apply(procedure)
+    box = review({"CLAUDE.md": procedure(), ".claude/commands/deploy.md": "COMMAND\n"})
+    (command,) = box.proposals("command-to-skill")
+    (box.claude / "commands" / "deploy.md").rename(box.outside / "deploy.md")
+    box.apply(*box.proposals("procedure-to-skill"))
+    (box.outside / "deploy.md").rename(box.claude / "commands" / "deploy.md")
     with pytest.raises(FileExistsError):
         box.apply(command)
     assert "GUIDE step 5" in box.text()
@@ -312,13 +471,93 @@ def test_a_procedure_leaves_the_other_sections_of_its_title(review):
     assert "SHORT" in left and "LATER step 5" in left and "EARLY" not in left
 
 
-def test_a_pack_is_not_parked_inside_an_older_copy(review):
-    box = review(PLUGINS[0].values[1])
-    (box.claude / "parked" / "agents" / "pack").mkdir(parents=True)
+def test_a_pack_is_not_parked_over_an_older_copy(review):
+    box = review(pack("pack", "a0", "a1", "a2") | {".claude/parked/agents/pack/a1.md": "Older copy\n"})
     before = box.files()
     app = box.session("", "k")
     assert box.files() == before
     assert app.done["failed actions"] == 1
+
+
+@pytest.mark.parametrize("first", [0, 1], ids=["parent first", "nested first"])
+def test_a_pack_and_the_pack_inside_it_are_both_parked(review, first):
+    """Red on a417123: the folder of the first one stood in the way of the second one."""
+    box = review(pack("agency", "l0", "l1", "l2") | pack("agency/backend", "b0", "b1", "b2", "b3"))
+    before = box.tree()
+    app = box.module._tui_app()
+    app.roots, app.restore, app.done = [box.claude], box.restore, {}
+    packs = sorted(box.proposals("agent-pack"), key=lambda p: len(p["path"].parts), reverse=bool(first))
+    for proposal in packs:
+        app._proposal_action(proposal, "k")
+    assert app.done == {"packs mis de côté": 2}
+    assert not (box.claude / "agents" / "agency").exists()
+    parked = box.claude / "parked" / "agents" / "agency"
+    assert sorted(p.name for p in parked.rglob("*.md")) == [
+        "b0.md",
+        "b1.md",
+        "b2.md",
+        "b3.md",
+        "l0.md",
+        "l1.md",
+        "l2.md",
+    ]
+    assert box.undo() == 0
+    assert box.tree() == before
+
+
+def test_agents_of_one_name_all_get_a_place_in_the_plugin(review):
+    """Red on base: one of the three was lost."""
+    files = {f".claude/agents/big/{sub}/team/lead.md": item("lead", body=f"Lead {sub}") for sub in "abc"}
+    box = review(files)
+    box.module._to_plugin(
+        [box.repo / name for name in files],
+        folder="agents",
+        plugin="big",
+        desc="",
+        policy=box.policy,
+        restore=box.restore,
+    )
+    agents = box.cfg / "local-marketplace" / "plugins" / "big" / "agents"
+    assert sorted(p.name for p in agents.iterdir()) == ["lead-2.md", "lead.md", "team-lead.md"]
+    assert all(f"Lead {sub} of lead" in box.text() for sub in "abc")
+
+
+@pytest.mark.parametrize("link", ["agent", "inner"])
+def test_a_plugin_does_not_take_a_link_that_would_lead_nowhere(review, link):
+    """Red on base: the plugin was announced, and none of its items opened."""
+    box = review({"shared/fam.md": item("fam"), "shared/references/a.md": "A\n"})
+    items = [box.claude / "agents" / f"fam-{i}.md" for i in range(3)]
+    if link == "inner":
+        items = [box.claude / "skills" / f"fam-{i}" for i in range(3)]
+    for place in items:
+        place.parent.mkdir(exist_ok=True)
+        if link == "agent":
+            place.symlink_to("../../shared/fam.md")
+        else:
+            place.mkdir()
+            (place / "SKILL.md").write_text(item(place.name))
+            (place / "own.md").symlink_to("SKILL.md")
+            (place / "references").symlink_to("../../../shared/references", target_is_directory=True)
+    before = box.tree()
+    with pytest.raises(OSError, match="relative link"):
+        box.to_plugin("generated")
+    assert box.tree() == before
+
+
+def test_a_plugin_takes_absolute_links_and_links_that_stay_inside_an_item(review):
+    box = review({"shared/fam.md": item("fam")} | skills("kit"))
+    kit = [box.claude / "skills" / f"kit-{i}" for i in range(3)]
+    for place in kit:
+        (place / "copy.md").symlink_to("SKILL.md")
+    (box.claude / "agents").mkdir()
+    fam = [box.claude / "agents" / f"fam-{i}.md" for i in range(3)]
+    for place in fam:
+        place.symlink_to(box.repo / "shared" / "fam.md")
+    for folder, items in (("skills", kit), ("agents", fam)):
+        box.module._to_plugin(items, folder=folder, plugin="kit", desc="", policy=box.policy, restore=box.restore)
+    moved = box.cfg / "local-marketplace" / "plugins" / "kit"
+    assert all((moved / "skills" / place.name / "copy.md").is_file() for place in kit)
+    assert all((moved / "agents" / place.name).is_file() for place in fam)
 
 
 def test_a_refused_family_does_not_end_the_review(review):
@@ -329,52 +568,3 @@ def test_a_refused_family_does_not_end_the_review(review):
     assert (box.claude / "parked" / "agents" / "kit-1.md").is_file()
     assert (box.claude / "parked" / "agents" / "fam-1.md").read_text() == "Older copy\n"
     assert (app.done["failed actions"], app.done["familles mises de côté"]) == (1, 1)
-
-
-def test_the_advice_never_removes_what_a_kept_link_points_to(review):
-    box = review({".claude/skills/foo/SKILL.md": item("foo")})
-    (box.cfg / "skills").mkdir()
-    (box.cfg / "skills" / "foo").symlink_to(box.claude / "skills" / "foo", target_is_directory=True)
-    ((why, members),) = DuplicateFinder.in_sessions([box.cfg], [box.claude])
-    assert box.module.advice(why, members)[0] == []
-
-
-def test_the_advice_removes_an_alias_rather_than_the_original(review):
-    box = review({".claude/skills/foo/SKILL.md": item("foo") + "Long enough to be compared. " * 10})
-    (box.claude / "skills" / "alias").symlink_to("foo", target_is_directory=True)
-    ((why, members),) = DuplicateFinder.in_sessions([], [box.claude])
-    assert why == "DUP_EXACT"
-    assert [members[i]["path"].name for i in box.module.advice(why, members)[0]] == ["alias"]
-
-
-# ---- the undo script
-
-
-@pytest.mark.parametrize(("kind", "files"), PLUGINS)
-def test_undo_of_a_plugin_gives_back_the_items_and_the_settings(review, kind, files):
-    box = review(files)
-    (box.cfg / "settings.json").write_text('{"model": "sonnet"}\n')
-    before = box.files()
-    box.to_plugin(kind)
-    assert "extraKnownMarketplaces" in (box.cfg / "settings.json").read_text()
-    box.undo()
-    assert box.files() == before
-
-
-def test_undo_gives_back_a_file_changed_twice(review):
-    text = f"# P\n\n## Release\n\n{steps('RELEASE')}\n## Rollback\n\n{steps('ROLLBACK')}"
-    box = review({"CLAUDE.md": text})
-    before = box.files()
-    for proposal in box.proposals("procedure-to-skill"):
-        box.apply(proposal)
-    assert len(box.files()) == len(before) + 2
-    box.undo()
-    assert box.files() == before
-
-
-def test_undo_of_a_command_leaves_no_empty_skill_folder(review):
-    box = review({".claude/commands/deploy.md": "Deploy it\n"})
-    box.apply(*box.proposals("command-to-skill"))
-    box.undo()
-    assert (box.claude / "commands" / "deploy.md").read_text() == "Deploy it\n"
-    assert not (box.claude / "skills" / "deploy").exists()

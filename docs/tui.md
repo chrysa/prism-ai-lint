@@ -31,12 +31,21 @@ critical approval. A file changed since the approved preview is not overwritten;
 review its new diff in another session. An existing destination skill is also
 left for manual review.
 
-An action is checked as a whole before its first move. When one item cannot move (its
-folder is a link that leaves the scanned folders, a name is taken in `parked/`, a
-settings file is not valid JSON), the action is refused, every item stays in place and
-the review goes on with the next one. Long skills are split without replacing a file of
-`references/`: a taken name gets a number (`notes-2.md`). The advice on duplicates never
-removes a copy that another kept copy links to.
+An action is checked as a whole before its first change. When one item cannot move (its
+folder is a link that leaves its repository, a name is taken in `parked/`, a folder is
+read-only, a settings file is not valid JSON), the action is refused, every item stays in
+place and the review goes on with the next one. The final report then lists a
+`WRITE_FAILED` error, and the exit code is 1. Long skills are split without replacing a
+file of `references/`: a taken name gets a number (`notes-2.md`). The advice on
+duplicates never removes an item that is only similar, nor a copy that something else
+still needs: a link that stays goes through it, or it has support files that the kept
+copy lacks.
+
+The policy file of a scanned repository decides about that repository only. For your own
+files (skills and memory of the user scope, default model, marketplace name), the review
+uses `--policy FILE`, or the policy of a scanned home or config folder, else the built-in
+defaults. Procedures of your own memory (`~/.claude/CLAUDE.md`) are proposed with `--user`
+only.
 
 The final receipt lists performed actions, skips, refusals, failures and findings
 that still need manual work. Changes trigger the existing CLI rescan. If a
@@ -46,9 +55,17 @@ actions.
 
 Removed files remain in the session trash. Text edits keep backup snapshots.
 The displayed `restore.sh` script contains undo commands for edits, moves and the
-registration of a plugin, last action first; run that script to undo them all. The
-existing `--restore` command restores removed files and links from the session trash. MCP additions still use the existing explicit
-command confirmation and are not undone by the local restore script.
+registration of a plugin, last action first; run that script to undo them all:
+
+- a place that holds something else since the review (another item, a link) is left alone
+  and named, and the exit code is then 1;
+- a file that was edited since gets its old text back; the edited text is kept next to the
+  script as `undone-1`, `undone-2`, and so on;
+- the repairs of `--fix` in the same run are not part of it: they have their own backup;
+- MCP additions still use the existing explicit command confirmation and are not undone.
+
+The existing `--restore` command restores removed files and links from the session trash;
+it exits with 1 when one of them could not go back.
 
 Conversion previews are available through the dedicated `--convert-to` /
 `--convert-from` route, including `--interactive`; they do not start a writable

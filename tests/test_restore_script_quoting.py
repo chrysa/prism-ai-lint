@@ -21,9 +21,8 @@ HOSTILE = [
 ]
 
 
-def _run_restore(lines, cwd):
-    script = "\n".join(lines) + "\n"
-    subprocess.run(["sh", "-c", script], cwd=cwd, check=True)
+def _run_restore(restore, cwd):
+    subprocess.run(["sh", str(restore.script)], cwd=cwd, check=True)
 
 
 @pytest.mark.parametrize("name", HOSTILE)
@@ -36,7 +35,7 @@ def test_family_to_plugin_restore_line_is_inert_and_works(linter_module, tmp_pat
     f = src / name
     f.write_text("---\nname: demo\n---\nbody\n")
     members = [{"kind": "agent", "path": f, "name": "demo", "desc": ""}]
-    restore: list[str] = []
+    restore = RestoreLog(tmp_path / "trash" / "restore.sh")
     pol = m.load_policy(None, [tmp_path])
     m._family_to_plugin(members, "demo", pol, restore)
     assert not f.exists()
@@ -53,7 +52,7 @@ def test_trash_restore_line_is_inert_and_works(linter_module, tmp_path, name):
     copy = tmp_path / "proj" / name
     copy.parent.mkdir()
     copy.write_text("body\n")
-    restore: list[str] = []
+    restore = RestoreLog(tmp_path / "trash" / "restore.sh")
     linter_module._trash(copy, tmp_path / "trash", restore)
     assert not copy.exists()
     work = tmp_path / "work"
