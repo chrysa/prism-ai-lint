@@ -80,11 +80,18 @@ class ReviewBox:
         """Make a skill of the repository older than the others."""
         os.utime(self.claude / "skills" / name / "SKILL.md", (0, 0))
 
+    def _advice(self, user_scope):
+        advice = DuplicateAdvice(self.module.state.write_roots)
+        for why, members in DuplicateFinder.in_sessions([self.cfg] if user_scope else [], [self.claude]):
+            remove, reason = advice.advise(why, members)
+            yield sorted(str(members[i]["path"]) for i in remove), reason
+
     def advised(self, user_scope=True):
         """What the advice on duplicates removes, group by group."""
-        groups = DuplicateFinder.in_sessions([self.cfg] if user_scope else [], [self.claude])
-        advice = DuplicateAdvice(self.module.state.write_roots)
-        return [sorted(str(members[i]["path"]) for i in advice.advise(why, members)[0]) for why, members in groups]
+        return [remove for remove, _ in self._advice(user_scope)]
+
+    def reasons(self):
+        return [reason for _, reason in self._advice(user_scope=True)]
 
     def remove(self, path):
         """What the review does with a duplicate."""

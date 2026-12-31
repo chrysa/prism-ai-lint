@@ -8,65 +8,107 @@ from collections.abc import Iterable, Iterator
 from functools import cached_property
 from pathlib import Path
 
-from prism_ai_lint._runtime import config_dir
+from prism_ai_lint._markup import frontmatter_block
+from prism_ai_lint._runtime import config_dir, read_text
 
 
 class DuplicateAdvice:
-    """Which copies can go. What stays must keep working, so a copy that something else needs is not proposed."""
+    """Which copies can go: only the copy of a text that stays, and never one that something else needs."""
 
     HOLDERS = ("", ".claude", ".agents", ".codex")  # where a scanned root has its folders of items
     FOLDERS = ("skills", "agents", "commands")
+    KINDS = ("skill", "agent", "command")
     MAX_LINKS = 40  # on one path, as the system does: more is a loop
 
     def __init__(self, roots: Iterable[Path] = ()) -> None:
         self.roots = list(roots)
 
     def advise(self, why: str, members: list[dict]) -> tuple[list[int], str]:
-        """The positions to remove, and the reason."""
-        remove, reason = self._extra_copies(why, members)
-        kept = [member for i, member in enumerate(members) if i not in remove]
-        if why == "DUP_EXACT" and remove:
-            remove = [i for i in remove if not self._holds_more(members[i], kept)]
-            if not remove:
-                return [], "même texte, mais fichiers joints différents : à toi de juger"
-        safe = self.removable(members, remove)
-        return safe, reason if safe or not remove else "un lien qui reste passe par l'autre copie : rien à retirer"
+        """The positions to remove, and the reason. A group has the label of its strongest link (why), so it can
+        also hold an item that is only similar: each item is compared with the ones that stay."""
+        copies: dict[str, list[int]] = {}
+        for i, member in enumerate(members):
+            copies.setdefault(self._text(member), []).append(i)
+        extra: dict[int, str] = {}
+        for same in copies.values():
+            extra |= self._extra_copies(members, same)
+        if safe := self.removable(members, sorted(extra)):
+            return safe, " ; ".join(dict.fromkeys(extra[i] for i in safe))
+        if extra:
+            return [], "un lien qui reste passe par l'autre copie : rien à retirer"
+        return [], self._why_nothing(why, members, alike=len(copies) < len(members))
 
     @staticmethod
     def scope_of(member: dict) -> str:
         return "utilisateur" if member["path"].is_relative_to(config_dir()) else "projet"
 
-    def _extra_copies(self, why: str, members: list[dict]) -> tuple[list[int], str]:
-        kind = members[0]["kind"]
-        if any(m["kind"] != kind for m in members):  # of one name, the skill runs and the command never does
-            return [], "types différents (skill, commande, agent) : l'un ne remplace pas l'autre, rien n'est proposé"
-        if why == "DUP_SIMILAR":
-            return [], "proches mais pas identiques : à toi de juger (rien n'est proposé par défaut)"
-        project = [i for i, m in enumerate(members) if self.scope_of(m) == "projet"]
-        if 0 < len(project) < len(members):
-            return self._extra_in_project(why, kind, project)
-        mtimes = [m["file"].stat().st_mtime for m in members]
-        best = max(
-            range(len(members)), key=lambda i: (members[i]["lines"], mtimes[i], not members[i]["path"].is_symlink())
-        )
-        return [i for i in range(len(members)) if i != best], (
-            "contenu identique : une seule copie suffit"
-            if why == "DUP_EXACT"
-            else "même nom au même niveau : Claude n'en voit qu'un, garder le plus complet"
-        )
+    @staticmethod
+    def _text(member: dict) -> str:
+        """What makes two items copies of each other: the header without the name, and the body."""
+        text = read_text(member["file"])
+        if text is None:
+            return str(member["file"])  # unreadable: like no other text
+        header = frontmatter_block(text)
+        unnamed = "\n".join(line for line in header.splitlines() if not line.startswith("name:"))
+        return "\n".join(line.rstrip() for line in text.replace(header, unnamed, 1).strip().splitlines())
+
+    def _extra_copies(self, members: list[dict], same: list[int]) -> dict[int, str]:
+        """Among copies of one text: the positions that can go, and why."""
+        shadowed = self._shadowed(members, same)
+        extra = dict.fromkeys(shadowed, "le skill de même nom passe avant : la commande ne s'exécute jamais")
+        for kind in self.KINDS:
+            alike = [i for i in same if members[i]["kind"] == kind and i not in shadowed]
+            project = [i for i in alike if self.scope_of(members[i]) == "projet"]
+            if 0 < len(project) < len(alike):  # a user-scope item also serves every other project: it stays
+                going, reason = project, "copie du projet identique à ta version utilisateur : elle n'apporte rien"
+            else:
+                best = max(alike, key=lambda i: self._freshness(members[i]), default=None)
+                going, reason = [i for i in alike if i != best], "contenu identique : une seule copie suffit"
+            kept = [members[i] for i in alike if i not in going]
+            extra |= {i: reason for i in going if not self._holds_more(members[i], kept)}
+        return extra
+
+    def _shadowed(self, members: list[dict], positions: Iterable[int]) -> list[int]:
+        """The commands that never run, because a skill of the same scope has their name (COMMAND_SHADOWED)."""
+        chosen = [(i, members[i], self.scope_of(members[i])) for i in positions]
+        skills = {(scope, member["name"]) for _, member, scope in chosen if member["kind"] == "skill"}
+        return [
+            i
+            for i, member, scope in chosen
+            if member["kind"] == "command"
+            and member["path"].parent.name == "commands"  # below a folder, that folder is in its name
+            and (scope, member["name"]) in skills
+        ]
 
     @staticmethod
-    def _extra_in_project(why: str, kind: str, project: list[int]) -> tuple[list[int], str]:
-        """A user-scope item is never extra because of one project: it also serves every other project."""
-        if why == "DUP_EXACT":
-            return project, "copie du projet identique à ta version utilisateur : elle n'apporte rien"
-        if kind in ("skill", "command"):
-            return project, (
-                "dans ce projet, la version utilisateur passe avant : la copie du projet n'est jamais utilisée"
-            )
-        return [], (
-            "pour les agents, la version du projet remplace la tienne dans ce projet : "
-            "surcharge probablement voulue, rien n'est proposé"
+    def _freshness(member: dict) -> tuple[float, bool]:
+        return member["file"].stat().st_mtime, not member["path"].is_symlink()
+
+    def _why_nothing(self, why: str, members: list[dict], *, alike: bool) -> str:
+        kinds = {member["kind"] for member in members}
+        two_scopes = len({self.scope_of(member) for member in members}) > 1
+        reasons = (
+            (
+                bool(self._shadowed(members, range(len(members)))),
+                "le skill passe avant la commande de même nom, mais leurs textes diffèrent : à toi de juger",
+            ),
+            (
+                len(kinds) > 1,
+                "types différents (skill, commande, agent) : l'un ne remplace pas l'autre, rien n'est proposé",
+            ),
+            (alike, "même texte, mais fichiers joints différents : à toi de juger"),
+            (why == "DUP_SIMILAR", "proches mais pas identiques : à toi de juger (rien n'est proposé par défaut)"),
+            (
+                two_scopes and kinds == {"agent"},
+                "pour les agents, la version du projet remplace la tienne dans ce projet : "
+                "surcharge probablement voulue, rien n'est proposé",
+            ),
+            (why == "DUP_EXACT", "même corps, mais en-têtes différents : à toi de juger"),
+            (two_scopes, "ta version passe avant celle du projet, mais leurs textes diffèrent : à toi de juger"),
+        )
+        return next(
+            (reason for applies, reason in reasons if applies),
+            "même nom au même niveau, mais textes différents : Claude n'en voit qu'un, à toi de juger",
         )
 
     def _holds_more(self, member: dict, kept: list[dict]) -> bool:
