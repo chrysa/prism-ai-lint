@@ -4,12 +4,14 @@ scanned folders (repositories, Claude Code config dir, Codex home) or the backup
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from prism_ai_lint.restore_log import RestoreLog
 from prism_ai_lint.tui_app import TuiApp
+from prism_ai_lint.write_scope import WriteScope
 
 LOOSE_SETTINGS = '{\n  "permissions": {"deny": ["Read(./.env)"],},\n}\n'  # trailing commas: a --fix repair
 FLAGS = ("--fix", "--no-cli", "--no-history", "--no-scaffold", "--format", "json")
@@ -182,3 +184,15 @@ def test_main_sets_the_write_roots_to_the_scanned_scope(linter_module, sec_box, 
     monkeypatch.setattr(m.sys, "argv", ["prism-ai-lint", str(repo), "--no-cli", "--no-history", "--format", "json"])
     m.main()
     assert set(m.state.write_roots) == {repo.resolve(), sec_box.cfg, sec_box.home / ".codex"}
+
+
+def test_a_write_in_its_own_repository_does_not_look_at_the_others(tmp_path, monkeypatch):
+    """Red on base: each write resolved every scanned repository, so a run over a fleet was quadratic."""
+    repos = [tmp_path / f"r{i}" for i in range(200)]
+    for repo in repos:
+        repo.mkdir()
+    resolved = []
+    resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: resolved.append(self) or resolve(self, strict))
+    assert WriteScope.refusal(repos[-1] / ".claude" / "settings.json", WriteScope.roots(repos)) is None
+    assert len(resolved) <= 2

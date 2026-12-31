@@ -27,24 +27,28 @@ class WriteScope:
             return False
 
     @staticmethod
-    def _own_repository(path: Path, roots: list[Path]) -> Path | None:
-        """The scanned repository that path names, links not followed, or None for the folders of the user.
-        The innermost root counts: a home folder can be a repository, and holds the config folders."""
+    def _holder(path: Path, roots: list[Path]) -> Path | None:
+        """The root that path names, links not followed. The innermost one counts: a home folder can be a
+        repository, and holds the config folders."""
+        places = {os.path.abspath(root): root for root in roots}
         here = Path(os.path.abspath(path))
-        holders = [root for root in roots if here.is_relative_to(os.path.abspath(root))]
-        holder = max(holders, key=lambda root: len(Path(os.path.abspath(root)).parts), default=None)
-        personal = {config_dir().resolve(), CodexLayer.home().resolve()}
-        return None if holder is None or holder.resolve() in personal else holder
+        return next((places[str(place)] for place in (here, *here.parents) if str(place) in places), None)
+
+    @staticmethod
+    def _is_personal(root: Path) -> bool:
+        return root.resolve() in (config_dir().resolve(), CodexLayer.home().resolve())
 
     @classmethod
     def refusal(cls, path: Path, roots: list[Path]) -> str | None:
         """Why path must not be written, or None when it may be. It must land in a root. A link of the user
         may lead from one root to another; a link that a repository ships must not leave that repository."""
         try:
-            if not any(cls.is_within(path, r) for r in roots):
+            holder = cls._holder(path, roots)
+            if holder is not None and cls.is_within(path, holder):  # nearly always: the other roots do not matter
+                return None
+            if not any(cls.is_within(path, root) for root in roots):
                 return f"resolves to {path.resolve()}, outside the scanned folders; not written"
-            repository = cls._own_repository(path, roots)
-            if repository is None or cls.is_within(path, repository):
+            if holder is None or cls._is_personal(holder):
                 return None
             return f"resolves to {path.resolve()}, outside its own repository; not written"
         except (OSError, RuntimeError):
