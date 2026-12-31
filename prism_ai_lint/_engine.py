@@ -46,6 +46,7 @@ import argparse
 import copy
 import datetime as dt
 import difflib
+import itertools
 import json
 import os
 import re
@@ -54,7 +55,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -160,6 +161,7 @@ from prism_ai_lint.import_overlap_checker import ImportOverlapChecker
 from prism_ai_lint.instruction_checker import InstructionChecker
 from prism_ai_lint.issue_reporter import Anonymizer, IssueReporter, local_identity
 from prism_ai_lint.llmtrim_checker import LlmtrimChecker
+from prism_ai_lint.local_marketplace import LocalMarketplace
 from prism_ai_lint.mcp_checker import McpChecker
 from prism_ai_lint.mod_checker import ModChecker
 from prism_ai_lint.other_tools_checker import OtherToolsChecker
@@ -174,6 +176,7 @@ from prism_ai_lint.project_profile import ProjectProfiler
 from prism_ai_lint.reference_freshness import ReferenceFreshness
 from prism_ai_lint.report import Report, configure_report_context, printable
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
+from prism_ai_lint.review_mover import ReviewMover
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
 from prism_ai_lint.skill_agent_checker import SKILL_GRANTS, SkillAgentChecker
@@ -3951,10 +3954,7 @@ def _ask(prompt: str, choices: str = "yN") -> str:
 
 
 def _trash(path: Path, trash_root: Path, log_lines: list[str]) -> None:
-    dest = trash_root / str(path.resolve()).lstrip("/")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(path), str(dest))
-    log_lines.append(f"mv '{dest}' '{path}'")
+    ReviewMover(ensure_in_scope, log_lines).trash(path, trash_root)
 
 
 # --------------------------------------------------------------------------- #
@@ -4230,6 +4230,7 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                         "kind": "procedure-to-skill",
                         "path": c,
                         "section": title,
+                        "lines": lines,
                         "gain": est("\n".join(lines)),
                         "title": f"move procedure '{title}' from {short_path(str(c))} into a skill",
                     }
@@ -4252,44 +4253,16 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
     return sorted((p for p in props if _applicable(p)), key=lambda p: -p["gain"])
 
 
-def _local_marketplace(policy: dict) -> tuple[Path, str]:
-    # The policy comes from the scanned project: only a plain kebab-case name may reach the user's settings.
-    name = str(policy["restructure"]["marketplace_name"])
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
-        name = "personal"
-    return config_dir() / "local-marketplace", name
-
-
-def _register_plugin(plugin: str, desc: str, policy: dict, restore: list[str]) -> None:
-    # The name becomes a directory under the marketplace: never let it leave it.
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", plugin):
-        raise ValueError(f"invalid plugin name {plugin!r}: kebab-case, at most 64 characters")
-    mk, name = _local_marketplace(policy)
-    mf = mk / ".claude-plugin" / "marketplace.json"
-    ensure_in_scope(mf, mk / "plugins" / plugin, config_dir() / "settings.json")
-    data = load_json_file(mf)
-    data.setdefault("name", name)
-    data.setdefault("owner", {"name": "local"})
-    plugins = data.setdefault("plugins", [])
-    if not any(p.get("name") == plugin for p in plugins):
-        plugins.append({"name": plugin, "source": f"./plugins/{plugin}", "description": desc})
-    mf.parent.mkdir(parents=True, exist_ok=True)
-    mf.write_text(dump_json(data), encoding="utf-8")
-    pdir = mk / "plugins" / plugin / ".claude-plugin"
-    pdir.mkdir(parents=True, exist_ok=True)
-    (pdir / "plugin.json").write_text(
-        dump_json({"name": plugin, "version": "1.0.0", "description": desc}), encoding="utf-8"
-    )
-    us = config_dir() / "settings.json"
-    try:
-        udata = json.loads(read_text(us) or "{}")
-    except (ValueError, RecursionError):
-        return
-    km = udata.setdefault("extraKnownMarketplaces", {})
-    if name not in km:
-        backup([us])
-        km[name] = {"source": {"source": "directory", "path": str(mk)}}
-        us.write_text(dump_json(udata), encoding="utf-8")
+def _to_plugin(items: list[Path], *, folder: str, plugin: str, desc: str, policy: dict, restore: list[str]) -> str:
+    """Move items into a folder of a local plugin and register it, once every check passed.
+    Returns the name of the marketplace."""
+    marketplace = LocalMarketplace(policy)
+    registration = marketplace.registration(plugin, desc)
+    ensure_in_scope(*registration)
+    mover = ReviewMover(ensure_in_scope, restore)
+    mover.move(mover.places(items, marketplace.plugin_folder(plugin) / folder))
+    _apply_proposal_edits(registration, restore)
+    return marketplace.name
 
 
 def _procedure_skill_path(path: Path, title: str) -> Path:
@@ -4313,7 +4286,11 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
         return {path: (text, set_frontmatter(text, {"paths": p["glob"]}))}
     sections = _sections(text)
     title = p["section"]
-    lines = next(lines for heading, lines in sections if heading == title)
+    offered = p.get("lines")  # two sections may share a title
+    index = next((i for i, (head, body) in enumerate(sections) if head == title and offered in (None, body)), None)
+    if index is None:
+        raise OSError(f"{path}: the section {title!r} changed since the scan; run the review again")
+    lines = sections[index][1]
     slug = slugify(title)[:40]
     cfg = config_dir()
     root = path.parent
@@ -4327,11 +4304,8 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
         f"---\nname: {slug}\ndescription: "
         f"{yaml_scalar('Procedure: ' + title + '. Use when this procedure is needed.')}\n---\n\n{body}\n"
     )
-    replacement = [
-        line
-        for heading, lines in sections
-        for line in (lines if heading != title else [f"## {title}", "", f"Follow the /{slug} skill."])
-    ]
+    sections[index] = (title, [f"## {title}", "", f"Follow the /{slug} skill."])
+    replacement = [line for _head, body in sections for line in body]
     return {path: (text, "\n".join(replacement) + "\n"), skill: ("", content)}
 
 
@@ -4339,8 +4313,8 @@ def _apply_proposal_edits(edits: dict[Path, tuple[str, str]], restore: list[str]
     existing = [path for path in edits if path.exists()]
     ensure_in_scope(*edits)
     for path, (old, _new) in edits.items():
-        if (read_text(path) or "") != old:
-            raise OSError(f"{path} changed after the preview; review the proposal again")
+        if why := FixApplier.changed_since(path, old):
+            raise OSError(f"{path}: {why}; review the proposal again")
     saved = backup(existing)
     for path, (_old, new) in edits.items():
         if path in existing:
@@ -4373,10 +4347,22 @@ def apply_proposal(
 
 
 def _apply_plugin_proposal(p: dict, policy: dict, restore: list[str]) -> str:
-    mk, mname = _local_marketplace(policy)
     kind = p["kind"]
-    plugin, desc = _move_agent_pack(p, mk, restore) if kind == "agent-pack" else _move_skill_family(p, mk, restore)
-    _register_plugin(plugin, desc, policy, restore)
+    if kind == "agent-pack":
+        items, folder = p["files"], "agents"
+        plugin = slugify("-".join(p["path"].relative_to(p["root"] / "agents").parts))
+        desc = f"{len(items)} subagents from {p['path'].name}"
+    else:
+        items, folder = p["dirs"], "skills"
+        plugin = slugify(p["prefix"] + "-skills")
+        desc = f"{len(items)} {p['prefix']} skills"
+    mname = _to_plugin(items, folder=folder, plugin=plugin, desc=desc, policy=policy, restore=restore)
+    if kind == "agent-pack":
+        for d in sorted({f.parent for f in items}, key=lambda x: -len(x.parts)):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
     return (
         f"plugin '{plugin}@{mname}' created, not loaded anywhere yet. In a project that "
         f"needs it: /plugin -> "
@@ -4389,44 +4375,16 @@ def _apply_plugin_proposal(p: dict, policy: dict, restore: list[str]) -> str:
     )
 
 
-def _move_agent_pack(p: dict, mk: Path, restore: list[str]) -> tuple[str, str]:
-    plugin = slugify("-".join(p["path"].relative_to(p["root"] / "agents").parts))
-    target = mk / "plugins" / plugin / "agents"
-    target.mkdir(parents=True, exist_ok=True)
-    for f in p["files"]:
-        dest = target / f.name
-        if dest.exists():
-            dest = target / f"{slugify(f.parent.name)}-{f.name}"
-        shutil.move(str(f), str(dest))
-        restore.append(f"mkdir -p {shlex.quote(str(f.parent))} && mv {shlex.quote(str(dest))} {shlex.quote(str(f))}")
-    for d in sorted({f.parent for f in p["files"]}, key=lambda x: -len(x.parts)):
-        try:
-            d.rmdir()
-        except OSError:
-            pass
-    desc = f"{len(p['files'])} subagents from {p['path'].name}"
-    return plugin, desc
-
-
-def _move_skill_family(p: dict, mk: Path, restore: list[str]) -> tuple[str, str]:
-    plugin = slugify(p["prefix"] + "-skills")
-    target = mk / "plugins" / plugin / "skills"
-    target.mkdir(parents=True, exist_ok=True)
-    for d in p["dirs"]:
-        dest = target / d.name
-        if dest.exists():
-            dest = target / f"{slugify(d.parent.name)}-{d.name}"
-        ensure_in_scope(d, dest)
-        shutil.move(str(d), str(dest))
-        restore.append(f"mv {shlex.quote(str(dest))} {shlex.quote(str(d))}")
-    desc = f"{len(p['dirs'])} {p['prefix']} skills"
-    return plugin, desc
+def _free_reference(folder: Path, title: str, taken: Container[Path]) -> Path:
+    """A reference file that does not exist yet: two sections can share a title, and the user can own the name."""
+    stem = slugify(title)[:40]
+    names = itertools.chain([f"{stem}.md"], (f"{stem}-{n}.md" for n in itertools.count(2)))
+    return next(p for name in names if (p := folder / name) not in taken and not os.path.lexists(p))
 
 
 def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
     sk: Path = p["path"]
     text = read_text(sk) or ""
-    saved = backup([sk])
     stripped = text.lstrip("\ufeff \t\r\n")
     head, body = "", text
     if stripped.startswith("---") and (end := stripped.find("\n---", 3)) != -1:
@@ -4441,14 +4399,12 @@ def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
             moved.append((title, lines))
     if len(moved) < 1:
         return "nothing to split"
-    refdir = sk.parent / "references"
-    refdir.mkdir(exist_ok=True)
+    edits: dict[Path, tuple[str, str]] = {}
     links = []
     for title, lines in moved:
-        name = slugify(title)[:40] + ".md"
-        ref = refdir / name
-        _apply_proposal_edits({ref: (read_text(ref) or "", "\n".join(lines).strip() + "\n")}, restore)
-        links.append(f"- {title}: read [references/{name}](references/{name}) when needed")
+        ref = _free_reference(sk.parent / "references", title, edits)
+        edits[ref] = ("", "\n".join(lines).strip() + "\n")
+        links.append(f"- {title}: read [references/{ref.name}](references/{ref.name}) when needed")
     new = (
         head
         + "\n".join(l for _, ls in keep for l in ls).rstrip()
@@ -4456,19 +4412,14 @@ def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
         + "\n".join(links)
         + "\n"
     )
-    snapshot = saved / str(sk.resolve()).lstrip("/")
-    ensure_in_scope(sk)
-    restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(sk))}")
-    sk.write_text(new, encoding="utf-8")
+    edits[sk] = (text, new)
+    _apply_proposal_edits(edits, restore)
     return f"SKILL.md now {new.count(chr(10)) + 1} lines, {len(moved)} section(s) in references/ (backup in ~/.cache)"
 
 
 def _apply_command_proposal(p: dict, restore: list[str]) -> str:
     cmd_file: Path = p["path"]
-    dest = p["root"] / "skills" / cmd_file.stem / "SKILL.md"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(cmd_file), str(dest))
-    restore.append(f"mv {shlex.quote(str(dest))} {shlex.quote(str(cmd_file))}; rmdir {shlex.quote(str(dest.parent))}")
+    ReviewMover(ensure_in_scope, restore).move({cmd_file: p["root"] / "skills" / cmd_file.stem / "SKILL.md"})
     return f"/{cmd_file.stem} is now a skill (same command name)"
 
 
@@ -5205,8 +5156,14 @@ def _scope_of(m: dict) -> str:
 
 
 def advice(why: str, members: list[dict]) -> tuple[list[int], str]:
-    """Indexes (0-based) to remove and the reason. Never removes a user-scope item because of one
-    project: the user copy also serves every other project."""
+    """Indexes (0-based) to remove and the reason; never a copy that a kept link leads to."""
+    remove, reason = _extra_copies(why, members)
+    safe = DuplicateFinder.removable(members, remove)
+    return safe, reason if safe or not remove else "la copie gardée est un lien vers l'autre : rien à retirer"
+
+
+def _extra_copies(why: str, members: list[dict]) -> tuple[list[int], str]:
+    """A user-scope item is never extra because of one project: it also serves every other project."""
     scopes = {_scope_of(m) for m in members}
     kind = members[0]["kind"]
     if len(scopes) == 2:  # noqa: PLR2004
@@ -5224,7 +5181,7 @@ def advice(why: str, members: list[dict]) -> tuple[list[int], str]:
             "surcharge probablement voulue, rien n'est proposé"
         )
     mt = [m["file"].stat().st_mtime for m in members]
-    best = max(range(len(members)), key=lambda i: (members[i]["lines"], mt[i]))
+    best = max(range(len(members)), key=lambda i: (members[i]["lines"], mt[i], not members[i]["path"].is_symlink()))
     if why == "DUP_EXACT":
         return [i for i in range(len(members)) if i != best], "contenu identique : une seule copie suffit"
     if why == "DUP_NAME":
@@ -5245,15 +5202,10 @@ def _show_file(path: Path, t: Tty, lines: int = 25) -> None:
 
 
 def _family_to_plugin(members: list[dict], name: str, policy: dict, restore: list[str]) -> str:
-    mk, mname = _local_marketplace(policy)
-    plugin = slugify(name)
-    target = mk / "plugins" / plugin / ("agents" if members[0]["kind"] == "agent" else "skills")
-    target.mkdir(parents=True, exist_ok=True)
-    for m in members:
-        dest = target / Path(m["path"]).name
-        shutil.move(str(m["path"]), str(dest))
-        restore.append(f"mv {shlex.quote(str(dest))} {shlex.quote(str(m['path']))}")
-    _register_plugin(plugin, f"{len(members)} {members[0]['kind']}s ({name})", policy, restore)
+    plugin, folder = slugify(name), f"{members[0]['kind']}s"  # agents/, skills/ or commands/
+    items = [Path(m["path"]) for m in members]
+    desc = f"{len(members)} {folder} ({name})"
+    mname = _to_plugin(items, folder=folder, plugin=plugin, desc=desc, policy=policy, restore=restore)
     return f"plugin '{plugin}@{mname}' créé ; à installer (portée projet) là où il sert : /plugin → {mname}"
 
 
@@ -5326,14 +5278,15 @@ def restore_trash(target: str | None) -> int:  # noqa: C901
     else:
         print("Aucune session à restaurer.")
         return 0
-    files = [f for f in sorted(root.rglob("*")) if f.is_file() and f.name != "restore.sh"]
+    # The files at the top of the session are ours; a removed item is below, under its full path.
+    files = [f for f in sorted(root.rglob("*")) if (f.is_file() or f.is_symlink()) and f.parent != root]
     if not files:
         print(f"Session {root.name} : vide, rien à restaurer.")
         return 0
     moved = skipped = failed = 0
     for f in files:
         dest = Path("/") / f.relative_to(root)
-        if dest.exists():
+        if os.path.lexists(dest):
             skipped += 1
             print(f"  déjà présent, laissé dans la corbeille : {home_path(str(dest))}")
             continue
@@ -6707,9 +6660,8 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
     if not approved:
         print("Refusing to apply: --apply-conversion writes a critical instruction file; pass --approve-conversion.")
         return 2
-    stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
-    trash_root = Path(os.path.expanduser(f"~/.cache/prism-ai-lint/trash/{stamp}"))
-    restore = RestoreLog(trash_root / "restore.sh")
+    restore = RestoreLog.new_session()
+    trash_root = restore.script.parent
 
     def backup(path: Path, old: str) -> None:
         dest = trash_root / str(path.resolve()).lstrip("/")

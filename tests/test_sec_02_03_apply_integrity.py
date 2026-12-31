@@ -104,7 +104,7 @@ def test_tui_write_refuses_a_file_changed_since_it_was_read(linter_module, sec_b
     services = SimpleNamespace(ensure_in_scope=m.ensure_in_scope, backup=m.backup, read_text=m.read_text)
     app = SimpleNamespace(services=services, restore=[])
 
-    with pytest.raises(OSError, match="changed since it was read"):
+    with pytest.raises(OSError, match="changed since the scan"):
         TuiApp._write_text(app, repo / "agent.md", "new\n", old="original\n")
 
     assert (repo / "agent.md").read_text(encoding="utf-8") == "edited elsewhere\n"

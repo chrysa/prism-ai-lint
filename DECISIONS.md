@@ -4,6 +4,17 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-058 · A review action is checked as a whole, then moves, and its undo runs backwards
+Every move of the `-i` review goes through `ReviewMover`: sources, destinations, write scope (D-051) and the registry
+files of a plugin are all checked before the first move, so a refused action leaves every item in place and the review
+goes on. Nothing is replaced: a taken name gets another name or a refusal. A JSON file to rewrite is read by
+`JsonObjectFile`, which refuses anything but an object. `restore.sh` runs the last action first and also takes back the
+plugin registration. **Why:** through a linked folder the review moved files out of the scan. An unreadable
+`settings.json` was taken for an empty one and written back without its `deny` rules. Two sections of one title lost
+one of them. With the undo commands in the order of the actions, a file changed twice did not come back. A folder name
+with a quote ran as a command in `restore.sh`. **Reverse when:** never for the checks; the marketplace part can go
+once Claude Code offers its own way to park skills and agents.
+
 ## D-057 · A grant that Claude Code ignores is reported, never made to work
 `Write(src/**)`, `Bash(git:* log)`, `LS` or `Bash(rtk x)` for a command rtk does not rewrite grant nothing in `allow`.
 `--fix` used to write their working form, which is a new grant. It now reports that form and leaves the rule. `deny` and

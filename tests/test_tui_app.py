@@ -312,10 +312,19 @@ def test_split_skill_restores_original_and_reference_file(review, monkeypatch):
     app, changed = run(review, monkeypatch, ["", "o"], [proposal])
     assert changed == 1
     assert "Additional resources" in skill.read_text()
-    assert reference.read_text() != "Existing reference\n"
+    assert "Detailed guidance." in (reference.parent / "reference-2.md").read_text()
     subprocess.run(["sh", str(app.restore.script)], check=True)
     assert skill.read_text() == old
-    assert reference.read_text() == "Existing reference\n"
+    assert [(p.name, p.read_text()) for p in reference.parent.iterdir()] == [("reference.md", "Existing reference\n")]
+
+
+def test_a_design_outline_is_explained_and_offered(review, monkeypatch, capsys):
+    repo = review[1]
+    proposal = {"kind": "design-skeleton", "path": repo / "DESIGN.md", "root": repo, "text": "# D\n", "gain": 0}
+    app, changed = run(review, monkeypatch, ["", ""], [proposal])
+    assert changed == 0
+    assert app.done["skipped proposals"] == 1
+    assert "créer un plan de" in capsys.readouterr().out
 
 
 def test_setup_flow_counts_generated_paths(review, capsys):

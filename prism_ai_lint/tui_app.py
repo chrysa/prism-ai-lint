@@ -7,7 +7,6 @@ import difflib
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -16,8 +15,11 @@ from pathlib import Path
 from prism_ai_lint._markup import shorten_description
 from prism_ai_lint._reference import safe_model
 from prism_ai_lint.content_validation import CriticalContentValidator
+from prism_ai_lint.fix_applier import FixApplier
+from prism_ai_lint.json_object_file import JsonObjectFile
 from prism_ai_lint.report import Finding, Report
 from prism_ai_lint.restore_log import RestoreLog
+from prism_ai_lint.review_mover import ReviewMover
 from prism_ai_lint.terminal_view import Tty
 from prism_ai_lint.tui_services import TuiServices
 
@@ -223,9 +225,8 @@ class TuiApp:
     def _start_session(self, user_scope: bool) -> None:
         self.cfg = self.services.config_dir()
         self.roots = ([self.cfg] if user_scope else []) + [r / ".claude" for r in self.repos]
-        stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S%f")
-        self.trash_root = Path(os.path.expanduser(f"~/.cache/prism-ai-lint/trash/{stamp}"))
-        self.restore = RestoreLog(self.trash_root / "restore.sh")
+        self.restore = RestoreLog.new_session()
+        self.trash_root = self.restore.script.parent
         self.done: dict[str, int] = {}
 
     def _inventory(self, rep: Report, user_scope: bool) -> None:
@@ -433,25 +434,28 @@ class TuiApp:
             )
             if ans == "q":
                 break
-            if ans == "p":
-                print("     " + self.services._family_to_plugin(members, stem, self.policy, self.restore))
-                self._count("familles transformées en plugin")
-            elif ans == "k":
-                for member in members:
-                    self._park_member(member)
-                self._count("familles mises de côté")
-            else:
-                self._count(SKIPPED_ACTIONS)
+            try:
+                self._family_action(members, stem, ans)
+            except OSError as error:  # this family stays as it was; the next ones are still offered
+                self._failure(error)
 
-    def _park_member(self, member: dict) -> None:
-        source = Path(member["path"])
-        root = next(root for root in self.roots if source.is_relative_to(root))
-        destination = root / "parked" / source.relative_to(root)
-        if destination.exists():
-            raise FileExistsError(f"{destination} already exists")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(destination))
-        self.restore.append(f"mv {shlex.quote(str(destination))} {shlex.quote(str(source))}")
+    def _family_action(self, members: list[dict], stem: str, answer: str) -> None:
+        if answer == "p":
+            print("     " + self.services._family_to_plugin(members, stem, self.policy, self.restore))
+            self._count("familles transformées en plugin")
+        elif answer == "k":
+            self._park([Path(member["path"]) for member in members])
+            self._count("familles mises de côté")
+        else:
+            self._count(SKIPPED_ACTIONS)
+
+    def _park(self, items: list[Path]) -> None:
+        """Set items aside in the parked/ folder of their root, which no session loads."""
+        moves = {}
+        for item in items:
+            root = next(root for root in self.roots if item.is_relative_to(root))
+            moves[item] = root / "parked" / item.relative_to(root)
+        ReviewMover(self.services.ensure_in_scope, self.restore).move(moves)
 
     def _review_proposals(self) -> None:
         self._section_rule(f"RESTRUCTURATIONS ({len(self.props)})")
@@ -462,6 +466,7 @@ class TuiApp:
             "command-to-skill": "Les commandes sont l'ancien format ; un skill garde le même /nom et gagne les options des skills.",
             "rule-paths": "Une règle sans 'paths:' se charge partout ; avec, seulement quand Claude touche ces fichiers.",
             "procedure-to-skill": "Une procédure dans CLAUDE.md est relue à chaque session ; en skill, seulement quand elle sert.",
+            "design-skeleton": "Sans DESIGN.md, l'agent devine l'interface attendue ; le plan créé est à compléter.",
         }
         accept_kind: set[str] = set()
         skip_kind: set[str] = set()
@@ -502,22 +507,14 @@ class TuiApp:
     def _proposal_action(self, proposal: dict, answer: str) -> None:
         try:
             if proposal["kind"] == "agent-pack" and answer.lower() == "k":
-                self._park_proposal(proposal)
+                self._park([proposal["path"]])
+                self._count("packs mis de côté")
             elif answer.lower() in ("o", "y"):
                 self._apply_reviewed_proposal(proposal)
             else:
                 self._count(SKIPPED_PROPOSALS)
         except (OSError, StopIteration) as error:
             self._failure(error)
-
-    def _park_proposal(self, proposal: dict) -> None:
-        root = proposal["root"]
-        source = proposal["path"]
-        destination = root / "parked" / source.relative_to(root)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(destination))
-        self.restore.append(f"mv {shlex.quote(str(destination))} {shlex.quote(str(source))}")
-        self._count("packs mis de côté")
 
     def _apply_reviewed_proposal(self, proposal: dict) -> None:
         edits = self.services.proposal_edits(proposal, self.policy)
@@ -644,8 +641,8 @@ class TuiApp:
         """Back up then write path. With old given, refuse (OSError) when the file no longer holds
         the text the proposal was computed from: a concurrent edit is never overwritten (F-017)."""
         self.services.ensure_in_scope(path)
-        if old is not None and (self.services.read_text(path) or "") != old:
-            raise OSError(f"{path} changed since it was read; review it again")
+        if old is not None and (why := FixApplier.changed_since(path, old)):
+            raise OSError(f"{path}: {why}; review it again")
         saved = self.services.backup([path])
         snapshot = saved / str(path.resolve()).lstrip("/")
         self.restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(path))}")
@@ -678,13 +675,11 @@ class TuiApp:
         ):
             self._count(SKIPPED_ACTIONS)
             return
-        # Re-read: an earlier step of this review (e.g. a local marketplace) may have changed the file.
-        settings = self.cfg / "settings.json"
-        raw = self.services.read_text(settings) or ""
-        self.udata = self.services.load_json_file(settings)
-        self.udata["model"] = preferred
         try:
-            self._write_text(settings, self.services.dump_json(self.udata), old=raw)
+            # Read again: an earlier step of this review, or the user, may have changed the file since.
+            settings = JsonObjectFile(self.cfg / "settings.json")
+            settings.data["model"] = preferred
+            self._write_text(settings.path, self.services.dump_json(settings.data), old=settings.text)
         except OSError as error:
             print(f"  ! {error}")
             self._count(SKIPPED_ACTIONS)
