@@ -55,6 +55,10 @@ section banners:
 | `prism_ai_lint/duplicate_finder.py` | `DuplicateFinder`: skills, agents and commands loaded together that repeat each other, families built from one template, and the suggested keeper. Read only. |
 | `prism_ai_lint/item_clusters.py` | `ItemClusters`: union-find that keeps the strongest reason of each cluster. |
 | `prism_ai_lint/write_scope.py`, `fix_applier.py` | `WriteScope`: the folders a run may write into. `FixApplier`: backup, moves, chmods, edits and new files of a `Report`, fail closed per file. |
+| `prism_ai_lint/duplicate_advice.py` | `DuplicateAdvice`: which copies of a group of duplicates the `-i` review proposes to remove. Never one that something which stays needs (a link, support files). |
+| `prism_ai_lint/review_change.py`, `review_mover.py`, `review_writer.py` | One `-i` action, all checked before its first change, each change after its undo command (D-058). `ReviewMover`: items moved, parked or trashed. `ReviewWriter`: texts. `ReviewChange`: what both share. |
+| `prism_ai_lint/restore_log.py` | `RestoreLog`: the `restore.sh` of a session, last action first, on disk before each change (D-058). |
+| `prism_ai_lint/local_marketplace.py`, `json_object_file.py` | `LocalMarketplace`: where the review puts a generated plugin, and the edits that register it. `JsonObjectFile`: a JSON file read to be written back; anything but an object is refused. |
 | `prism_ai_lint/api_key_scanner.py` | `ApiKeyScanner`: Anthropic keys in repository files (`API_KEY_LEAK`), placeholders ignored. |
 | `prism_ai_lint/secret_scan.py` | `InlineSecretScanner.check_env_secrets`: literal secrets in env, headers and args; reports, or replaces them by `${VAR}` / removes them. One engine instance (`_SECRETS`), injected into the hook and MCP checkers. |
 | `prism_ai_lint/mcp_checker.py` | `McpChecker`: `.mcp.json` servers (shape, type, command/args split, inline secrets, count) and the read-only `~/.claude.json`. Engine instance `_MCP`. |

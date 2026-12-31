@@ -54,3 +54,16 @@ def test_partial_restore_skips_existing(env, linter_module, capsys):
     assert original.read_text() == "live"
     assert stored.exists()
     assert "déjà présent" in capsys.readouterr().out
+
+
+def test_a_link_and_a_script_named_like_ours_come_back(env, linter_module):
+    skills = env.home / "proj" / ".claude" / "skills"
+    sess = _trash_base(env) / "20260104T000000"
+    stored = sess / str(skills.resolve()).lstrip("/")
+    (stored / "backup").mkdir(parents=True)
+    (stored / "backup" / "restore.sh").write_text("a script of the skill\n")
+    (stored / "linked").symlink_to(env.home, target_is_directory=True)
+    (sess / "restore.sh").write_text("#!/bin/sh\n")
+    assert linter_module.restore_trash(str(sess)) == 0
+    assert (skills / "backup" / "restore.sh").read_text() == "a script of the skill\n"
+    assert (skills / "linked").readlink() == env.home

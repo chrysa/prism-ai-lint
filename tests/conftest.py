@@ -301,3 +301,14 @@ def sec_box(tmp_path, monkeypatch):
 
     box.make_repo, box.run, box.snapshot = make_repo, run, snapshot
     return box
+
+
+@pytest.fixture
+def review(linter_module, sec_box, monkeypatch):
+    """review(files): a ReviewBox on a repository that holds these files."""
+    from review_box import ReviewBox
+
+    def build(files):
+        return ReviewBox(linter_module, sec_box, monkeypatch, files)
+
+    return build

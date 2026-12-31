@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from prism_ai_lint.restore_log import RestoreLog
 from prism_ai_lint.tui_app import TuiApp
 
 LOOSE_SETTINGS = '{\n  "permissions": {"deny": ["Read(./.env)"],},\n}\n'  # trailing commas: a --fix repair
@@ -55,6 +56,56 @@ def test_fix_leaves_every_file_outside_the_scope_untouched(sec_box):
     assert sec_box.snapshot(sec_box.outside) == before
 
 
+# ---- a link of the repository does not lead to the folder of the user (FIXER_POLICY)
+
+USER_FILES = {
+    "settings.json": LOOSE_SETTINGS,
+    "CLAUDE.md": "# Mine\n",
+    "skills/notes/SKILL.md": "---\nname: Notes Of Mine\ndescription: Notes\n---\nText\n",
+    "agents/helper.md": "---\nname: Helper Agent\ndescription: Helps\ntools: Read Grep\n---\nText\n",
+}
+
+
+@pytest.fixture
+def user_files(sec_box):
+    for name, text in USER_FILES.items():
+        path = sec_box.cfg / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return sec_box.cfg
+
+
+@pytest.mark.parametrize("name", ["", "settings.json", "skills", "skills/notes", "skills/notes/SKILL.md", "agents"])
+def test_fix_does_not_reach_the_user_folder_through_a_link_of_the_repository(sec_box, user_files, name):
+    """Red on base: the config folder is a write root as well, so any repository could have it changed."""
+    repo = sec_box.make_repo({"README.md": "x\n", "pyproject.toml": "[project]\nname='x'\n"})
+    link = repo / ".claude" / name if name else repo / ".claude"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(user_files / name)
+    before = sec_box.snapshot(user_files)
+
+    proc = sec_box.run(str(repo), "--fix", "--generate", "--no-cli", "--no-history", "--format", "json")
+
+    assert sec_box.snapshot(user_files) == before
+    refused = [f["message"] for f in _codes(proc) if f["code"] == "WRITE_FAILED"]
+    assert refused and all("outside its own repository" in message for message in refused)
+
+
+@pytest.mark.parametrize("setup", ["config folder", "home", "dotfiles"])
+def test_fix_still_repairs_the_folder_of_the_user_in_the_usual_setups(sec_box, user_files, setup):
+    """The config folder is scanned itself, belongs to a home that is a repository, or is a link into the dotfiles."""
+    scanned = {"config folder": user_files, "home": sec_box.home, "dotfiles": sec_box.home / "dotfiles"}[setup]
+    if setup == "dotfiles":
+        scanned.mkdir()
+        user_files.rename(scanned / "claude")
+        user_files.symlink_to(scanned / "claude", target_is_directory=True)
+
+    proc = sec_box.run(str(scanned), "--user", *FLAGS)
+
+    json.loads((user_files / "settings.json").read_text(encoding="utf-8"))  # strict JSON now
+    assert not [f for f in _codes(proc) if f["code"] == "WRITE_FAILED"]
+
+
 def test_apply_refuses_targets_outside_the_roots(linter_module, sec_box):
     """Expected: dot-dot, absolute and symlinked-parent targets are refused, none is created."""
     m = linter_module
@@ -98,7 +149,7 @@ def test_interactive_proposal_edit_outside_the_roots_is_refused(linter_module, s
     repo = sec_box.make_repo({"a.txt": "a\n"})
     (repo / "refs").symlink_to(sec_box.outside, target_is_directory=True)
     monkeypatch.setattr(m.state, "write_roots", (repo,))
-    restore: list[str] = []
+    restore = RestoreLog(sec_box.home / "restore.sh")
 
     with pytest.raises(OSError, match="outside the scanned folders"):
         m._apply_proposal_edits({repo / "refs" / "x.md": ("", "x\n")}, restore)
@@ -114,7 +165,8 @@ def test_tui_write_outside_the_roots_is_refused(linter_module, sec_box, monkeypa
     target = sec_box.outside / "settings.json"
     target.write_text("{}\n", encoding="utf-8")
     monkeypatch.setattr(m.state, "write_roots", (repo,))
-    app = SimpleNamespace(services=SimpleNamespace(ensure_in_scope=m.ensure_in_scope, backup=m.backup), restore=[])
+    restore = RestoreLog(sec_box.home / "restore.sh")
+    app = SimpleNamespace(services=SimpleNamespace(ensure_in_scope=m.ensure_in_scope), restore=restore)
 
     with pytest.raises(OSError):
         TuiApp._write_text(app, target, '{"model": "x"}\n')

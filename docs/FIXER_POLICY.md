@@ -64,9 +64,15 @@ If a change *could* loosen, it is **reported as a finding and left for the human
   confined to the scanned repo or the user config dir — never an arbitrary absolute path.
 
 Every `--fix` write, move and chmod goes through the scope gate (D-051): a target that resolves, symlinks
-followed, outside the scanned repositories, the Claude Code config dir and the Codex home is refused, and a file
-that changed since the scan is left untouched. Both are reported as `WRITE_FAILED`. The `-i` review and its
-proposals check the same roots before writing.
+followed, outside the scanned repositories, the Claude Code config dir and the Codex home is refused. So is a path of
+a repository that a link leads out of that repository, into the config dir of the user or into another scanned one:
+a repository can ship such a link. The links in the user's own folders may lead to any scanned folder (dotfiles). A
+file that changed since the scan is left untouched. All of these are reported as `WRITE_FAILED`. The `-i` review and
+its proposals pass the same gate. An action of the review is checked as a whole before its first change (D-058): it
+never replaces an existing item, and never rewrites a settings file that it cannot read as a JSON object.
+
+The policy file of a scanned repository decides about that repository only. For the files of the user, the review
+uses the policy given with `--policy`, or the one of a scanned home or config folder, else the built-in defaults.
 
 Generation is proposal-only until `--fix` / `-i` applies it; existing files are never
 overwritten (`gen_new_file` skips if the target exists).

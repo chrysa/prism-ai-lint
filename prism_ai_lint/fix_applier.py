@@ -69,10 +69,11 @@ class FixApplier:
             fh.write(content)
 
     @staticmethod
-    def _changed_since(path: Path, old: str) -> str | None:
+    def changed_since(path: Path, old: str) -> str | None:
+        """Why the file at path is no longer the text old that a change was computed from, or None."""
         current = read_text(path)
         if current is None and path.exists():
-            return "the file can not be read back (too large or not a regular file); left untouched"
+            return "the file can not be read back (not valid UTF-8, too large or not a regular file); left untouched"
         return "the file changed since the scan; left untouched" if (current or "") != old else None
 
     def _refused(self, what: str, paths: tuple[Path, ...], old: str | None = None) -> bool:
@@ -81,7 +82,7 @@ class FixApplier:
         why = next((r for p in paths if (r := WriteScope.refusal(p, self.roots))), None)
         why = why or self.not_backed_up.get(paths[0])
         if why is None and old is not None:
-            why = self._changed_since(paths[0], old)
+            why = self.changed_since(paths[0], old)
         if why is None:
             return False
         self.failures.append((str(paths[0]), f"{what} refused: {why}"))
@@ -112,6 +113,8 @@ class FixApplier:
 
     def _edits(self) -> None:
         for p, (old, new) in self.rep.edits.items():
+            if read_text(p) == new:  # the same file has another name in this report
+                continue
             if self._refused("write", (p,), old):
                 continue
             try:

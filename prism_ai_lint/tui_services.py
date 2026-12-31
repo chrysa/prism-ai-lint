@@ -35,7 +35,7 @@ class TuiServices:
     split_frontmatter: Callable
     set_frontmatter: Callable
     move_to_metadata: Callable
-    backup: Callable
+    policy_for: Callable[[Path, dict], dict]
     ensure_in_scope: Callable[..., None]
     dump_json: Callable
     feedback_rows: Callable[[Report], list[dict]]

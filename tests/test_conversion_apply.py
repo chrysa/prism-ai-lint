@@ -123,6 +123,38 @@ def test_the_undo_script_removes_a_target_the_conversion_created(sec_box):
     assert sec_box.snapshot(repo) == before
 
 
+def test_the_undo_gives_back_the_bytes_of_the_target(sec_box):
+    """Windows line ends included."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n\n- rule one\n"})
+    target = repo / "AGENTS.md"
+    target.write_bytes(b"# Old\r\n\r\n- rule\r\n")
+    assert sec_box.run(str(repo), *APPLY).returncode == 0
+    assert target.read_text() == "# P\n\n- rule one\n"
+    (script,) = sec_box.home.glob(UNDO)
+    subprocess.run(["sh", str(script)], check=True)
+    assert target.read_bytes() == b"# Old\r\n\r\n- rule\r\n"
+
+
+@pytest.mark.parametrize("old", [None, "# Old\n"], ids=["new target", "changed target"])
+def test_the_undo_respects_what_came_after_the_conversion(sec_box, old):
+    """The rules of every restore.sh (D-058): a link is left alone, and an edited text is kept."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n\n- rule one\n"} | ({"AGENTS.md": old} if old else {}))
+    target = repo / "AGENTS.md"
+    assert sec_box.run(str(repo), *APPLY).returncode == 0
+    (script,) = sec_box.home.glob(UNDO)
+    target.rename(sec_box.outside / "AGENTS.md")
+    target.symlink_to(sec_box.outside / "AGENTS.md")
+    assert subprocess.run(["sh", str(script)], check=False).returncode == 1
+    assert (sec_box.outside / "AGENTS.md").read_text() == "# P\n\n- rule one\n"
+    assert target.is_symlink()
+
+    target.unlink()
+    target.write_text("Edited since\n")
+    assert subprocess.run(["sh", str(script)], check=False).returncode == 0
+    assert (target.read_text() if target.exists() else None) == old
+    assert [path.read_text() for path in script.parent.glob("undone-*")] == ["Edited since\n"]
+
+
 def test_a_new_target_has_its_undo_even_when_the_result_cannot_be_printed(linter_module, sec_box, monkeypatch):
     """Red on base: the reader of the output had closed the pipe, and the new file stayed without an undo."""
 

@@ -65,6 +65,11 @@ already given by a word or symbol. **[implemented]**
 
 - **Feedback:** each finding names its code and file; a fix states the file it changed and where
   the backup is. A failure to apply is listed, never reported as fixed. **[implemented]**
+- **Refused review action:** says which path stopped it and why, changes nothing, counts as a failed action, and
+  the review goes on with the next item. The final report lists it as `WRITE_FAILED`, so the exit code is 1. A
+  proposal that an earlier choice made pointless is skipped, and counts as skipped. **[implemented]** (D-058)
+- **Untrusted text:** names, descriptions, paths and diffs of scanned files are printed without control characters,
+  so none of them can drive the terminal. **[implemented]**
 - **Empty state:** a clean run says so explicitly. **[implemented]**
 - **Unreadable input:** a file that can not be read is listed (`FILE_NOT_SCANNED`), never counted
   as clean. **[implemented]**

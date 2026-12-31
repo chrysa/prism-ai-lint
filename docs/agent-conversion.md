@@ -26,7 +26,9 @@ python3 prism-ai-lint.py . --convert-from claude --convert-to codex \
 - Without `--approve-conversion`, `--apply-conversion` refuses and exits non-zero.
 - The previous target content is backed up under `~/.cache/prism-ai-lint/trash/<stamp>/`
   with a `restore.sh`, so the write is undoable. For a new target, `restore.sh` removes it.
-  The undo is written first: when it cannot be written, neither is the target.
+  The undo is written first: when it cannot be written, neither is the target. A target that
+  was edited since is kept next to the script as `undone-1`; one that became a link since is
+  left alone (exit code 1).
 - A target that is a **link**, or that cannot be read as UTF-8, is refused (exit code 1): the
   write could leave the repository, and no backup would hold the previous content.
 - A **stale preview** is refused: if the target changed on disk since it was read,

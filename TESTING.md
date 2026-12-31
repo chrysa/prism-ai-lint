@@ -75,7 +75,7 @@ every scanned scope. "Red on base" means the test failed on `dcda47a` and the sa
 
 | Id | Scenario | Tests | Status |
 | -- | -------- | ----- | ------ |
-| SEC-01 | traversal, symlinks, absolute paths: no write outside the scope | `test_sec_01_write_scope.py`, `test_scaffold_security.py`, `test_readonly.py`, `test_conversion_apply.py` | covered; bug fixed (writes followed a symlink out of the repo; red on base); `-i` proposals and the TUI writer are gated too; `--apply-conversion` refuses a linked target |
+| SEC-01 | traversal, symlinks, absolute paths: no write outside the scope | `test_sec_01_write_scope.py`, `test_scaffold_security.py`, `test_readonly.py`, `test_review_safety.py`, `test_conversion_apply.py` | covered; bug fixed (writes followed a symlink out of the repo; red on base); `-i` proposals, moves, parking, trash and the TUI writer are gated too (moves, and a link of a repository into the user's config dir: red on `00a9055`); `--apply-conversion` refuses a linked target |
 | SEC-02 | file changed between scan and apply | `test_sec_02_03_apply_integrity.py` | covered; bug fixed (the newer content was overwritten, and an unreadable file was taken as empty; red on base) |
 | SEC-03 | write error mid-apply (`ENOSPC`) | `test_sec_02_03_apply_integrity.py`, `test_restore.py` | covered: failure reported, backup of every target taken before the first write |
 | SEC-04 | `--fix` twice changes nothing | `test_sec_04_idempotence.py` | covered (with and without `--generate`) |
