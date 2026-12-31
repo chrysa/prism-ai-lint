@@ -464,7 +464,10 @@ class TuiApp:
         moves = {}
         for item in items:
             root = next(root for root in self.roots if item.is_relative_to(root))
-            moves[item] = root / "parked" / item.relative_to(root)
+            place = Path("parked", item.relative_to(root))
+            if (root / place).parent.resolve() != (root.resolve() / place).parent:
+                raise OSError(f"{(root / place).parent} goes through a link: a session could still load what is there")
+            moves[item] = root / place
         ReviewMover(self.services.ensure_in_scope, self.restore).move(moves)
 
     def _park_pack(self, proposal: dict) -> None:

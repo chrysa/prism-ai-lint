@@ -4264,21 +4264,21 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
 
 
 def _to_plugin(
-    items: list[Path], *, folder: str, plugin: str, desc: str, policy: dict, restore: RestoreLog
-) -> tuple[str, bool]:
-    """Move items into a folder of a local plugin and register it, once every check passed.
-    Returns the name of the marketplace, and whether the plugin was there before."""
-    if plugin == UNNAMED:
+    items: list[Path], *, folder: str, name: str, desc: str, policy: dict, restore: RestoreLog
+) -> tuple[str, str]:
+    """Move items into a folder of a new local plugin and register it, once every check passed.
+    Returns the names of the plugin and of its marketplace."""
+    if slugify(name) == UNNAMED:
         raise OSError(f"{items[0].parent}: no Latin letter or digit to name a plugin with; rename the folder first")
     marketplace = LocalMarketplace(state.own_policy or policy)
-    known = marketplace.plugin_folder(plugin).exists()
+    plugin = marketplace.free_plugin(slugify(name))
     registration = marketplace.registration(plugin, desc)
     writer, mover = ReviewWriter(ensure_in_scope, restore), ReviewMover(ensure_in_scope, restore)
     writer.check(registration)
     mover.check_links(items)
     mover.move(mover.places(items, marketplace.plugin_folder(plugin) / folder))
     writer.write(registration)
-    return marketplace.name, known
+    return plugin, marketplace.name
 
 
 def _procedure_skill_path(path: Path, title: str) -> Path:
@@ -4354,18 +4354,17 @@ def _apply_plugin_proposal(p: dict, policy: dict, restore: RestoreLog) -> str:
     kind = p["kind"]
     if kind == "agent-pack":
         items, folder = p["files"], "agents"
-        plugin = slugify("-".join(p["path"].relative_to(p["root"] / "agents").parts))
+        name = "-".join(p["path"].relative_to(p["root"] / "agents").parts)
         desc = f"{len(items)} subagents from {p['path'].name}"
     else:
         items, folder = p["dirs"], "skills"
-        plugin = slugify(p["prefix"] + "-skills")
+        name = p["prefix"] + "-skills"
         desc = f"{len(items)} {p['prefix']} skills"
-    mname, known = _to_plugin(items, folder=folder, plugin=plugin, desc=desc, policy=policy, restore=restore)
+    plugin, mname = _to_plugin(items, folder=folder, name=name, desc=desc, policy=policy, restore=restore)
     if kind == "agent-pack":
         ReviewMover(ensure_in_scope, restore).remove_emptied({f.parent for f in items}, p["root"] / "agents")
-    state_of_it = "already existed: where it is enabled, these items load too" if known else "created, not loaded yet"
     return (
-        f"plugin '{plugin}@{mname}' {state_of_it}. In a project that "
+        f"plugin '{plugin}@{mname}' created, not loaded anywhere yet. In a project that "
         f"needs it: /plugin -> "
         f"marketplace '{mname}' -> install '{plugin}' with the project scope"
         + (
@@ -5163,12 +5162,11 @@ def _show_file(path: Path, t: Tty, lines: int = 25) -> None:
 
 
 def _family_to_plugin(members: list[dict], name: str, policy: dict, restore: RestoreLog) -> str:
-    plugin, folder = slugify(name), f"{members[0]['kind']}s"  # agents/, skills/ or commands/
+    folder = f"{members[0]['kind']}s"  # agents/, skills/ or commands/
     items = [Path(m["path"]) for m in members]
     desc = f"{len(members)} {folder} ({name})"
-    mname, known = _to_plugin(items, folder=folder, plugin=plugin, desc=desc, policy=policy, restore=restore)
-    state_of_it = "existait déjà : là où il est activé, ces éléments se chargent aussi" if known else "créé"
-    return f"plugin '{plugin}@{mname}' {state_of_it} ; à installer (portée projet) là où il sert : /plugin → {mname}"
+    plugin, mname = _to_plugin(items, folder=folder, name=name, desc=desc, policy=policy, restore=restore)
+    return f"plugin '{plugin}@{mname}' créé ; à installer (portée projet) là où il sert : /plugin → {mname}"
 
 
 def _tui_app() -> TuiApp:

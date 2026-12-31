@@ -8,7 +8,8 @@ records *why*. Newest first. Each entry: decision, why, and what would reverse i
 Every change of the `-i` review goes through `ReviewMover` (items) or `ReviewWriter` (texts). Sources, destinations,
 write scope (D-051), access rights, the new text and the registry files of a plugin are all checked before the first
 change, so a refused action leaves everything in place and the review goes on. Nothing is replaced: a taken name gets
-another name or a refusal. A JSON file to rewrite is read by `JsonObjectFile`, which refuses anything but an object.
+another name or a refusal. A generated plugin is always a new one: items that joined a plugin the user has enabled
+would load in every project. A JSON file to rewrite is read by `JsonObjectFile`, which refuses anything but an object.
 The undo command is in `restore.sh` before the change it undoes. The script runs the last action first, leaves alone a
 place that holds something else since then, and keeps each text that it replaces. **Why:** through a linked folder the
 review moved files out of the scan. An unreadable `settings.json` was taken for an empty one and written back without

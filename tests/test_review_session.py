@@ -99,17 +99,6 @@ def test_a_marketplace_of_that_name_that_lives_elsewhere_is_not_taken_for_ours(r
     assert box.tree() == before
 
 
-@pytest.mark.parametrize("kind", ["agent-pack", "generated"])
-def test_the_message_says_when_the_plugin_already_exists(review, kind):
-    names = ("fam-0", "fam-1", "fam-2")
-    files = pack("fam", *names) if kind == "agent-pack" else {f".claude/agents/{n}.md": item(n) for n in names}
-    box = review(files)
-    manifest = box.cfg / "local-marketplace" / "plugins" / "fam" / ".claude-plugin" / "plugin.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text('{"name": "fam"}\n')
-    assert ("already" if kind == "agent-pack" else "déjà") in box.to_plugin(kind)
-
-
 # ---- one folder under two names
 
 
