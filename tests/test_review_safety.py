@@ -9,6 +9,8 @@ import re
 import pytest
 from review_box import CROSSING, LOCKS, MARKETPLACE, OUTSIDE, PLUGINS, family, item, pack, procedure, skills, steps
 
+from prism_ai_lint.review_mover import ReviewMover
+
 DENY = b'"permissions": {"deny": ["Read(./.env)"]}'
 UNUSABLE = {
     "trailing comma": b"{" + DENY + b", }\n",
@@ -134,16 +136,37 @@ def test_a_link_of_the_repository_does_not_lead_into_the_user_folder(review, pla
     assert box.restore == []
 
 
+def set_aside(box, items):
+    """The move of `k`, without the check that parked/ holds no link."""
+    moves = {item: box.claude / "parked" / item.relative_to(box.claude) for item in items}
+    ReviewMover(box.module.ensure_in_scope, box.restore).move(moves)
+
+
 def test_a_family_is_not_parked_in_the_user_folder(review):
     box = review(skills("fam"))
     (box.cfg / "skills").mkdir()
     (box.claude / "parked").symlink_to(box.cfg, target_is_directory=True)
     before = box.tree()
     with pytest.raises(OSError, match=CROSSING):
-        app = box.module._tui_app()
-        app.roots, app.restore = [box.claude], box.restore
-        app._park([box.claude / "skills" / f"fam-{i}" for i in range(3)])
+        set_aside(box, [box.claude / "skills" / f"fam-{i}" for i in range(3)])
     assert box.tree() == before
+
+
+@pytest.mark.parametrize(("place", "target"), [("parked", "agents"), ("parked/agents", "../agents/pack")])
+def test_a_pack_is_not_parked_where_it_is_still_loaded(review, place, target):
+    """Red on base: the pack was counted as set aside, and every session went on loading it."""
+    box = review(pack("pack", "a0", "a1", "a2"))
+    link = box.claude / place
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(target, target_is_directory=True)
+    before = box.tree()
+    app = box.module._tui_app()
+    app.roots, app.restore = [box.claude], box.restore
+    (proposal,) = box.proposals("agent-pack")
+    with pytest.raises(OSError, match="goes through a link"):
+        app._park_pack(proposal)
+    assert box.tree() == before
+    assert box.restore == []
 
 
 def test_a_skill_of_the_user_is_not_removed_through_the_repository(review):
@@ -181,11 +204,8 @@ def test_nothing_is_parked_inside_what_moves(review, place, target, files):
     (box.claude / place).parent.mkdir()
     (box.claude / place).symlink_to(target, target_is_directory=True)
     before = box.tree()
-    app = box.module._tui_app()
-    app.roots, app.restore = [box.claude], box.restore
-    top = {box.claude / "/".join(name.split("/")[1:3]) for name in files}
     with pytest.raises(OSError, match="inside"):
-        app._park(sorted(top))
+        set_aside(box, sorted({box.claude / "/".join(name.split("/")[1:3]) for name in files}))
     assert box.tree() == before
 
 
@@ -197,7 +217,7 @@ def test_an_item_inside_another_one_does_not_move(review):
         box.module._to_plugin(
             [folder / "odd.md", folder / "odd.md" / "a2.md"],
             folder="agents",
-            plugin="pack",
+            name="pack",
             desc="",
             policy=box.policy,
             restore=box.restore,
@@ -330,23 +350,40 @@ def test_a_procedure_stays_where_it_is_when_its_skill_can_not_be_written(review,
 # ---- nothing replaced, nothing lost
 
 
-def test_a_plugin_keeps_the_item_it_already_holds(review):
-    box = review(family("fam"))
-    held = box.cfg / "local-marketplace" / "plugins" / "fam" / "agents" / "fam-0.md"
-    held.parent.mkdir(parents=True)
-    held.write_text("Kept from an earlier session\n")
-    box.to_plugin("generated")
-    assert held.read_text() == "Kept from an earlier session\n"
-    assert "Body of fam-0" in box.text()
+PLUGIN_NAMES = {"agent-pack": "pack", "skill-family": "kit-skills", "generated": "fam"}
+TAKEN = {
+    "folder": ("local-marketplace/plugins/{0}/skills/mine/SKILL.md", "---\nname: mine\n---\nMine\n"),
+    "catalogue": (MARKETPLACE, '{{"plugins": [{{"name": "{0}", "source": "https://example.com/{0}.git"}}]}}\n'),
+    "enabled": ("settings.json", '{{"enabledPlugins": {{"{0}@personal": true}}}}\n'),
+}
 
 
-def test_a_plugin_keeps_the_manifest_it_already_has(review):
-    box = review(family("fam"))
-    manifest = box.cfg / "local-marketplace" / "plugins" / "fam" / ".claude-plugin" / "plugin.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text('{"name": "fam", "version": "2.0.0", "hooks": "./hooks.json"}\n')
-    box.to_plugin("generated")
-    assert manifest.read_text() == '{"name": "fam", "version": "2.0.0", "hooks": "./hooks.json"}\n'
+@pytest.mark.parametrize(("place", "content"), TAKEN.values(), ids=TAKEN)
+@pytest.mark.parametrize(("kind", "files"), PLUGINS)
+def test_the_items_of_a_repository_never_join_a_plugin_that_exists(review, kind, files, place, content):
+    """Red on base: where the user had enabled that plugin, the items were loaded in every project."""
+    box, name = review(files), PLUGIN_NAMES[kind]
+    path = box.cfg / place.format(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content.format(name))
+    before = box.files()
+    said = box.to_plugin(kind)
+    plugins = box.cfg / "local-marketplace" / "plugins"
+    assert f"'{name}-2@personal'" in said
+    assert len(list((plugins / f"{name}-2").rglob("*.md"))) == 3
+    assert [p for p in (plugins / name).rglob("*") if p.is_file()] == ([path] if place == TAKEN["folder"][0] else [])
+    assert box.undo() == 0
+    assert box.files() == before
+
+
+def test_two_packs_of_one_plugin_name_become_two_plugins(review):
+    box = review(pack("my-pack", "a0", "a1", "a2") | pack("my pack", "b0", "b1", "b2"))
+    for proposal in box.proposals("agent-pack"):
+        box.apply(proposal)
+    plugins = box.cfg / "local-marketplace" / "plugins"
+    held = {folder.name: sorted(path.name[0] for path in folder.glob("agents/*.md")) for folder in plugins.iterdir()}
+    assert sorted(held) == ["my-pack", "my-pack-2"]
+    assert sorted(held.values()) == [["a"] * 3, ["b"] * 3]
 
 
 def test_a_family_of_commands_stays_loadable(review):
@@ -512,7 +549,7 @@ def test_agents_of_one_name_all_get_a_place_in_the_plugin(review):
     box.module._to_plugin(
         [box.repo / name for name in files],
         folder="agents",
-        plugin="big",
+        name="big",
         desc="",
         policy=box.policy,
         restore=box.restore,
@@ -554,10 +591,10 @@ def test_a_plugin_takes_absolute_links_and_links_that_stay_inside_an_item(review
     for place in fam:
         place.symlink_to(box.repo / "shared" / "fam.md")
     for folder, items in (("skills", kit), ("agents", fam)):
-        box.module._to_plugin(items, folder=folder, plugin="kit", desc="", policy=box.policy, restore=box.restore)
-    moved = box.cfg / "local-marketplace" / "plugins" / "kit"
-    assert all((moved / "skills" / place.name / "copy.md").is_file() for place in kit)
-    assert all((moved / "agents" / place.name).is_file() for place in fam)
+        box.module._to_plugin(items, folder=folder, name="my", desc="", policy=box.policy, restore=box.restore)
+    plugins = box.cfg / "local-marketplace" / "plugins"
+    assert all((plugins / "my" / "skills" / place.name / "copy.md").is_file() for place in kit)
+    assert all((plugins / "my-2" / "agents" / place.name).is_file() for place in fam)
 
 
 def test_a_refused_family_does_not_end_the_review(review):

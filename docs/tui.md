@@ -36,7 +36,9 @@ folder is a link that leaves its repository, a name is taken in `parked/`, a fol
 read-only, a settings file is not valid JSON), the action is refused, every item stays in
 place and the review goes on with the next one. The final report then lists a
 `WRITE_FAILED` error, and the exit code is 1. Long skills are split without replacing a
-file of `references/`: a taken name gets a number (`notes-2.md`). The advice on
+file of `references/`: a taken name gets a number (`notes-2.md`). A plugin made by the
+review is always a new one (`kit-skills-2`): it never adds items to a plugin that you may
+have enabled already. The advice on
 duplicates never removes an item that is only similar, nor a copy that something else
 still needs: a link that stays goes through it, or it has support files that the kept
 copy lacks.
