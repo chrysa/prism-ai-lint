@@ -168,7 +168,8 @@ class AgentConverter:
         """Write the converted target file — only with explicit human approval and
         when the preview is still fresh. The target (CLAUDE.md / AGENTS.md) is a
         critical content file, so application requires approval (issue #16); it is
-        never written silently. Returns an outcome dict (never raises on refusal).
+        never written silently, nor through a link, which could leave the repository
+        (SEC-01). Returns an outcome dict (never raises on refusal).
 
         preview_existing is the target content the reviewer saw; if the file has
         changed since (stale preview), the write is refused. backup, when given, is
@@ -183,11 +184,10 @@ class AgentConverter:
         if contract.diagnostics:
             return {"applied": False, "reason": "unresolved diagnostics; resolve them before applying"}
         output = contract.render()
-        current = self._read(root, target_path, AgentContract())
-        if current == output:
-            return {"applied": False, "reason": "target already matches the conversion; nothing to write"}
-        if (current or "") != (preview_existing or ""):
-            return {"applied": False, "reason": "stale preview: the target changed since it was shown; re-run"}
+        seen = AgentContract()
+        current = self._read(root, target_path, seen)
+        if reason := self._target_refusal(seen=seen, current=current, output=output, preview=preview_existing):
+            return {"applied": False, "reason": reason}
         try:
             if current is not None and backup is not None:
                 backup(target_path, current)
@@ -195,6 +195,17 @@ class AgentConverter:
         except OSError as error:
             return {"applied": False, "reason": f"write failed: {error}"}
         return {"applied": True, "path": target_path.name, "created": current is None}
+
+    @staticmethod
+    def _target_refusal(*, seen: AgentContract, current: str | None, output: str, preview: str | None) -> str | None:
+        """Why the target must stay as it is, or None when it can be written."""
+        if seen.diagnostics:  # a link or unreadable content: no preview showed it and no backup would hold it
+            return f"write refused: {seen.diagnostics[0]['message']}"
+        if current == output:
+            return "target already matches the conversion; nothing to write"
+        if (current or "") != (preview or ""):
+            return "stale preview: the target changed since it was shown; re-run"
+        return None
 
     def render_text(self, plans: list[dict]) -> str:
         lines = ["AGENT CONVERSION PREVIEW (read-only)"]

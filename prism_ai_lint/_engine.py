@@ -6729,7 +6729,9 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
         tag = "applied" if outcome["applied"] else "skipped"
         print(f"{short_path(str(target_path))}: {tag}" + ("" if outcome["applied"] else f" — {outcome['reason']}"))
         any_applied = any_applied or outcome["applied"]
-        failed = failed or (not outcome["applied"] and "write failed" in outcome.get("reason", ""))
+        if outcome.get("created"):  # there was nothing to back up: the undo removes the new file
+            restore.append(f"rm -f {shlex.quote(str(target_path.absolute()))}")
+        failed = failed or outcome.get("reason", "").startswith(("write failed", "write refused"))
     if any_applied:
         print(f"Backup + undo: {home_path(str(restore.script))}  (run it to revert)")
     return 1 if failed else 0
