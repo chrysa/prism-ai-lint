@@ -27,6 +27,8 @@ ALIASES = {
 }
 ECOSYSTEMS = (*ADAPTERS, *ALIASES)
 
+ALREADY_CONVERTED = "target already matches the conversion; nothing to write"
+
 
 def canonical(name: str | None) -> str | None:
     """Map a product surface name to the adapter that serves it; other names pass through."""
@@ -163,7 +165,7 @@ class AgentConverter:
         *,
         approved: bool,
         preview_existing: str | None,
-        backup: Callable[[Path, str], None] | None = None,
+        backup: Callable[[Path, str | None], None] | None = None,
     ) -> dict:
         """Write the converted target file — only with explicit human approval and
         when the preview is still fresh. The target (CLAUDE.md / AGENTS.md) is a
@@ -173,7 +175,8 @@ class AgentConverter:
 
         preview_existing is the target content the reviewer saw; if the file has
         changed since (stale preview), the write is refused. backup, when given, is
-        called with (path, old_content) before overwriting so the change is undoable.
+        called before the write with (path, old_content), or (path, None) for a new
+        file, so the change is undoable: when it fails, nothing is written.
         """
         root = root.absolute()
         target_path = root / ADAPTERS[target].target
@@ -182,19 +185,28 @@ class AgentConverter:
         # Recompute fresh so we never write redacted content and catch late changes.
         contract = self._contract(root, source)
         if contract.diagnostics:
-            return {"applied": False, "reason": "unresolved diagnostics; resolve them before applying"}
+            return {"applied": False, "reason": self._unresolved(contract.diagnostics)}
         output = contract.render()
         seen = AgentContract()
         current = self._read(root, target_path, seen)
         if reason := self._target_refusal(seen=seen, current=current, output=output, preview=preview_existing):
             return {"applied": False, "reason": reason}
         try:
-            if current is not None and backup is not None:
+            data = output.encode("utf-8")  # before the target is opened: a source name may not be UTF-8
+            if backup is not None:
                 backup(target_path, current)
-            target_path.write_text(output, encoding="utf-8")
-        except OSError as error:
+            target_path.write_bytes(data)
+        except (OSError, UnicodeError) as error:
             return {"applied": False, "reason": f"write failed: {error}"}
-        return {"applied": True, "path": target_path.name, "created": current is None}
+        return {"applied": True, "path": target_path.name}
+
+    @staticmethod
+    def _unresolved(diagnostics: list[dict[str, str]]) -> str:
+        """The refusal of a source, with its first cause; the preview lists every one."""
+        first, *others = diagnostics
+        more = f" (+{len(others)} more)" if others else ""
+        cause = f"{first['code']} [{first['path']}]: {first['message']}"
+        return f"unresolved diagnostics; resolve them before applying: {cause}{more}"
 
     @staticmethod
     def _target_refusal(*, seen: AgentContract, current: str | None, output: str, preview: str | None) -> str | None:
@@ -202,7 +214,7 @@ class AgentConverter:
         if seen.diagnostics:  # a link or unreadable content: no preview showed it and no backup would hold it
             return f"write refused: {seen.diagnostics[0]['message']}"
         if current == output:
-            return "target already matches the conversion; nothing to write"
+            return ALREADY_CONVERTED
         if (current or "") != (preview or ""):
             return "stale preview: the target changed since it was shown; re-run"
         return None

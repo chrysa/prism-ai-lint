@@ -4,10 +4,14 @@ an unreadable target, and converge (idempotent)."""
 
 from __future__ import annotations
 
+import io
+import os
 import subprocess
+import sys
 
 import pytest
 
+UNDO = ".cache/prism-ai-lint/trash/*/restore.sh"
 APPLY = ("--convert-from", "claude", "--convert-to", "codex", "--apply-conversion", "--approve-conversion")
 
 
@@ -35,9 +39,9 @@ def test_apply_writes_with_approval_and_backs_up(linter_module, tmp_path):
         preview_existing=None,
         backup=lambda p, old: backups.append((p.name, old)),
     )
-    assert out["applied"] is True and out["created"] is True
+    assert out["applied"] is True
     assert (tmp_path / "AGENTS.md").read_text() == "# P\n\n- rule one\n"
-    assert backups == []  # nothing to back up when the target did not exist
+    assert backups == [("AGENTS.md", None)]  # no previous content: the undo removes the new file
 
 
 def test_apply_backs_up_existing_target(linter_module, tmp_path):
@@ -53,7 +57,7 @@ def test_apply_backs_up_existing_target(linter_module, tmp_path):
         preview_existing="OLD\n",
         backup=lambda p, old: saved.append((p.name, old)),
     )
-    assert out["applied"] is True and out["created"] is False
+    assert out["applied"] is True
     assert ("AGENTS.md", "OLD\n") in saved  # old content preserved for undo
 
 
@@ -114,6 +118,79 @@ def test_the_undo_script_removes_a_target_the_conversion_created(sec_box):
     before = sec_box.snapshot(repo)
     assert sec_box.run(str(repo), *APPLY).returncode == 0
     assert (repo / "AGENTS.md").is_file()
-    (script,) = sec_box.home.glob(".cache/prism-ai-lint/trash/*/restore.sh")
+    (script,) = sec_box.home.glob(UNDO)
     subprocess.run(["sh", str(script)], check=True)
     assert sec_box.snapshot(repo) == before
+
+
+def test_a_new_target_has_its_undo_even_when_the_result_cannot_be_printed(linter_module, sec_box, monkeypatch):
+    """Red on base: the reader of the output had closed the pipe, and the new file stayed without an undo."""
+
+    class ClosedPipe(io.StringIO):
+        def write(self, text):
+            raise BrokenPipeError
+
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n\n- rule one\n"})
+    before = sec_box.snapshot(repo)
+    monkeypatch.setattr(sys, "stdout", ClosedPipe())
+    with pytest.raises(BrokenPipeError):
+        linter_module.main([str(repo), *APPLY])
+    assert (repo / "AGENTS.md").is_file()
+    (script,) = sec_box.home.glob(UNDO)
+    subprocess.run(["sh", str(script)], check=True)
+    assert sec_box.snapshot(repo) == before
+
+
+def test_no_undo_no_new_target(sec_box):
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n\n- rule one\n"})
+    trash = sec_box.home / ".cache" / "prism-ai-lint" / "trash"
+    trash.parent.mkdir(parents=True)
+    trash.write_text("a file is in the way of the undo script\n")
+    proc = sec_box.run(str(repo), *APPLY)
+    assert proc.returncode == 1 and "write failed" in proc.stdout
+    assert not (repo / "AGENTS.md").exists()
+
+
+def test_a_source_name_that_is_not_utf8_empties_no_target(linter_module, tmp_path):
+    """The source names are part of the output; the target was opened, thus emptied, before they were encoded."""
+    rules = tmp_path / ".claude" / "rules"
+    rules.mkdir(parents=True)
+    (tmp_path / "CLAUDE.md").write_text("# P\n\n- rule one\n")
+    (rules / os.fsdecode(b"caf\xe9.md")).write_text("- rule two\n")
+    (tmp_path / "AGENTS.md").write_text("OLD\n")
+    out = _converter(linter_module).apply(tmp_path, "claude", "codex", approved=True, preview_existing="OLD\n")
+    assert out["applied"] is False and "write failed" in out["reason"]
+    assert (tmp_path / "AGENTS.md").read_text() == "OLD\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "cause"),
+    [
+        ("link", "UNSAFE_SOURCE [CLAUDE.md]: Symlinked paths are not read. (+1 more)"),
+        (b"caf\xe9\n", "UNREADABLE_SOURCE [CLAUDE.md]: Cannot read UTF-8 instruction content. (+1 more)"),
+        (None, "NO_SOURCE [.]: No readable source instruction documents found."),
+    ],
+    ids=["linked", "unreadable", "absent"],
+)
+def test_a_refused_source_is_a_failed_run_that_names_the_cause(sec_box, source, cause):
+    """Red on base: exit code 0, and a message that named no diagnostic."""
+    repo = sec_box.make_repo({"README.md": "x\n"})
+    if source == "link":
+        (sec_box.outside / "CLAUDE.md").write_text("PRIVATE\n")
+        (repo / "CLAUDE.md").symlink_to(sec_box.outside / "CLAUDE.md")
+    elif source:
+        (repo / "CLAUDE.md").write_bytes(source)
+    proc = sec_box.run(str(repo), *APPLY)
+    assert proc.returncode == 1
+    assert proc.stdout.strip().endswith(cause)
+    assert not (repo / "AGENTS.md").exists()
+
+
+def test_a_repository_given_through_a_link_is_converted_once(sec_box):
+    """Red on base: nothing written, exit code 0. The path comes from the user; the scan resolves it too."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n\n- rule one\n"})
+    (sec_box.root / "alias").symlink_to(repo, target_is_directory=True)
+    assert sec_box.run(str(sec_box.root / "alias"), *APPLY).returncode == 0
+    assert (repo / "AGENTS.md").read_text() == "# P\n\n- rule one\n"
+    again = sec_box.run(str(repo), *APPLY)
+    assert again.returncode == 0 and "nothing to write" in again.stdout

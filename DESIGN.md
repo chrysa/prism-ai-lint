@@ -43,6 +43,10 @@ change.
 - **J4 — Measure:** `prism-ai-lint --usage` → totals, then hook-injected context, tool output, repeated reads and
   failing MCP servers, most costly first; read only, exit 0; `--format json` carries `usage_schema_version`.
   Counts and short hook previews only, never prompt or tool content. **[implemented]**
+- **J5 — Convert:** `--convert-to <tool>` → read-only preview with its diagnostics, exit 1 when one needs review.
+  With `--apply-conversion --approve-conversion` the target is written, with an undo script. A refusal writes
+  nothing, names its first cause and exits 1; a target that already matches exits 0. **[implemented]**
+  ([docs/agent-conversion.md](docs/agent-conversion.md))
 
 ## 4. Identity
 

@@ -131,7 +131,7 @@ from prism_ai_lint._runtime import (
 )
 from prism_ai_lint.agent_aligner import AgentAligner
 from prism_ai_lint.agent_contract import AgentContract
-from prism_ai_lint.agent_converter import ADAPTERS, ECOSYSTEMS, AgentConverter, canonical
+from prism_ai_lint.agent_converter import ADAPTERS, ALREADY_CONVERTED, ECOSYSTEMS, AgentConverter, canonical
 from prism_ai_lint.ape_hook_checker import ApeHookChecker
 from prism_ai_lint.api_key_scanner import ApiKeyScanner
 from prism_ai_lint.claude_files_checker import DESIGN_CONTRACTS, ClaudeFilesChecker
@@ -6711,7 +6711,10 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
     trash_root = Path(os.path.expanduser(f"~/.cache/prism-ai-lint/trash/{stamp}"))
     restore = RestoreLog(trash_root / "restore.sh")
 
-    def backup(path: Path, old: str) -> None:
+    def backup(path: Path, old: str | None) -> None:
+        if old is None:  # there is nothing to save: the undo removes the new file
+            restore.append(f"rm -f {shlex.quote(str(path))}")
+            return
         dest = trash_root / str(path.resolve()).lstrip("/")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(old, encoding="utf-8")
@@ -6726,12 +6729,10 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
         outcome = converter.apply(
             root, source, args.convert_to, approved=approved, preview_existing=existing, backup=backup
         )
-        tag = "applied" if outcome["applied"] else "skipped"
-        print(f"{short_path(str(target_path))}: {tag}" + ("" if outcome["applied"] else f" — {outcome['reason']}"))
+        result = "applied" if outcome["applied"] else f"skipped — {outcome['reason']}"
+        print(printable(f"{short_path(str(target_path))}: {result}"))
         any_applied = any_applied or outcome["applied"]
-        if outcome.get("created"):  # there was nothing to back up: the undo removes the new file
-            restore.append(f"rm -f {shlex.quote(str(target_path.absolute()))}")
-        failed = failed or outcome.get("reason", "").startswith(("write failed", "write refused"))
+        failed = failed or not (outcome["applied"] or outcome["reason"] == ALREADY_CONVERTED)
     if any_applied:
         print(f"Backup + undo: {home_path(str(restore.script))}  (run it to revert)")
     return 1 if failed else 0
@@ -7095,7 +7096,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             ap.error("conversion preview cannot be combined with writing or user/guard/restore modes")
         converter = AgentConverter(redact)
         source = args.convert_from or ("agents" if args.convert_to == "claude" else "claude")
-        roots = [p.expanduser().absolute() for p in (args.repos or [Path.cwd()])]
+        roots = [p.expanduser().resolve() for p in (args.repos or [Path.cwd()])]
         if any(not root.is_dir() for root in roots):
             ap.error("conversion requires existing project directories")
         plans = [converter.plan(root, source, args.convert_to) for root in roots]
