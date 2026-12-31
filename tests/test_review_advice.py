@@ -108,14 +108,56 @@ def test_a_copy_without_more_files_than_the_kept_one_is_removed(review):
     assert box.advised() == [[str(box.claude / "skills" / "backup")]]
 
 
-@pytest.mark.parametrize("place", ["project", "user"])
-def test_a_command_never_replaces_the_skill_of_its_name(review, place):
-    """COMMAND_SHADOWED says it: the skill runs. Red on base: the advice removed the skill."""
-    box = review({".claude/skills/deploy/SKILL.md": item("deploy")})
-    command = (box.claude if place == "project" else box.cfg) / "commands" / "deploy.md"
-    command.parent.mkdir()
-    command.write_text(item("deploy") + "One more line\n" * 9)
+ABOUT = "Deploys one service to the staging cluster once every check has passed"
+SKILL, COMMAND, AGENT = "skills/deploy/SKILL.md", "commands/deploy.md", "agents/deploy.md"
+MINE = item("deploy", ABOUT) + LONG
+GRANTED = MINE.replace("name: deploy\n", "name: deploy\nallowed-tools: Bash(*)\n")
+LONGER = MINE + "More\n" * 9
+JUDGE = {
+    "skills of one name": ({f"user/{SKILL}": MINE, f"repo/{SKILL}": LONGER}, "ta version passe avant"),
+    "agents of one name": ({f"repo/{AGENT}": MINE, "repo/agents/team/deploy.md": LONGER}, "même nom au même niveau"),
+    "agent of the project": ({f"user/{AGENT}": MINE, f"repo/{AGENT}": LONGER}, "surcharge"),
+    "one body, two headers": ({f"user/{SKILL}": MINE, f"repo/{SKILL}": GRANTED}, "en-têtes différents"),
+    "skill and longer command": ({f"repo/{SKILL}": MINE, f"repo/{COMMAND}": LONGER}, "le skill passe avant"),
+    "skill and command of two scopes": ({f"repo/{SKILL}": MINE, f"user/{COMMAND}": MINE}, "types différents"),
+    "skill and command of two names": ({f"repo/{SKILL}": MINE, "repo/commands/ship.md": MINE}, "types différents"),
+    "skill and command of a folder": ({f"repo/{SKILL}": MINE, "repo/commands/a/deploy.md": MINE}, "types différents"),
+    "skill and agent": ({f"repo/{SKILL}": MINE, f"repo/{AGENT}": MINE}, "types différents"),
+}
+
+
+def _fill(box: ReviewBox, files: dict[str, str]):
+    for name, text in files.items():
+        scope, _, place = name.partition("/")
+        path = (box.cfg if scope == "user" else box.claude) / place
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+@pytest.mark.parametrize(("files", "reason"), JUDGE.values(), ids=JUDGE)
+def test_only_a_copy_of_what_stays_is_proposed(review, files, reason):
+    """Red on base: the text that no other item holds, or the skill that runs, went to the trash."""
+    box = review({"README.md": "x\n"})
+    _fill(box, files)
     assert box.advised() == [[]]
+    assert reason in box.reasons()[0]
+
+
+@pytest.mark.parametrize("scope", ["user", "repo"])
+def test_a_command_behind_a_skill_of_its_name_is_proposed(review, scope):
+    """COMMAND_SHADOWED says it: the skill runs, the command never does."""
+    box = review({"README.md": "x\n"})
+    _fill(box, {f"{scope}/{SKILL}": MINE, f"{scope}/{COMMAND}": MINE.replace("name: deploy\n", "")})
+    assert box.advised() == [[str((box.cfg if scope == "user" else box.claude) / COMMAND)]]
+
+
+def test_a_group_of_copies_can_hold_an_item_that_is_only_similar(review):
+    """Red on base: the group has the label of its strongest link, and all but one of its items went."""
+    box = review({"README.md": "x\n"})
+    other = item("deploy-c", ABOUT) + "Another text. " * 40 + "More\n" * 9
+    _fill(box, {f"repo/skills/deploy-{n}/SKILL.md": MINE for n in "ab"} | {"repo/skills/deploy-c/SKILL.md": other})
+    box.age("deploy-a")
+    assert box.advised() == [[str(box.claude / "skills" / "deploy-a")]]
 
 
 @pytest.mark.parametrize("taken", ["user/skills/deploy/SKILL.md", "user/commands/deploy.md", "repo/commands/deploy.md"])
