@@ -13,6 +13,7 @@ from typing import ClassVar
 from prism_ai_lint._reference import AGENT_FIELDS, KNOWN_HOOK_EVENTS, KNOWN_SETTINGS_KEYS, KNOWN_TOOLS, SKILL_FIELDS
 from prism_ai_lint._runtime import config_dir, log
 from prism_ai_lint.policy_file import PolicyFile
+from prism_ai_lint.report import printable
 
 
 class ScanPolicies:
@@ -88,7 +89,7 @@ class ScanPolicies:
     def _file_of(self, repo: Path) -> Path | None:
         file = next((repo / name for name in (self.NAME, *self.FORMER_NAMES) if (repo / name).is_file()), None)
         if file is not None and file.name != self.NAME:
-            print(f"warning: {file} is a former policy name; rename it to {self.NAME}", file=sys.stderr)
+            print(f"warning: {printable(str(file))} is a former policy name; rename it to {self.NAME}", file=sys.stderr)
         return file
 
     def _read_or_default(self, file: Path) -> dict:

@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from unicodedata import category
 
 from prism_ai_lint.finding import Finding
 from prism_ai_lint.json_key_order import JsonKeyOrder
 
-CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+HIDDEN_CHARS = {"Cc", "Cf", "Zl", "Zp"}  # controls, invisible and direction marks, line and paragraph separators
 
 
 def printable(text: str) -> str:
-    """Replace control characters (terminal escapes included) that a scanned file could smuggle into a message."""
-    return CONTROL_CHARS.sub("?", text)
+    """A name or text of a scanned file, for one line of a message: "?" stands for each character that would end the
+    line, drive the terminal, hide, or turn the direction of the text."""
+    return "".join("?" if category(char) in HIDDEN_CHARS else char for char in text)
+
+
+def printable_lines(text: str) -> str:
+    """The same for a text of several lines: its line breaks and tabs stay."""
+    return "".join(char if char in "\n\t" else printable(char) for char in text)
 
 
 DisabledCodesProvider = Callable[[], set[str]]

@@ -181,10 +181,11 @@ from prism_ai_lint.policy_file import PolicyFile
 from prism_ai_lint.portfolio_checker import PortfolioChecker
 from prism_ai_lint.project_profile import ProjectProfiler
 from prism_ai_lint.reference_freshness import ReferenceFreshness
-from prism_ai_lint.report import Report, configure_report_context, printable
+from prism_ai_lint.report import Report, configure_report_context, printable, printable_lines
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.review_mover import ReviewMover
 from prism_ai_lint.review_writer import ReviewWriter
+from prism_ai_lint.scan_git import ScanGit
 from prism_ai_lint.scan_policies import ScanPolicies
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
@@ -220,19 +221,8 @@ def _detect_version() -> str:
             pass
     except ImportError:
         pass
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(Path(__file__).resolve().parent), "describe", "--tags", "--always", "--dirty"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-        tag = (out.stdout or "").strip().lstrip("v")
-        if tag:
-            return tag
-    except (OSError, ValueError, subprocess.SubprocessError):  # no git, or a slow one (TimeoutExpired)
-        pass
-    return "0.0.0-dev"
+    described = ScanGit(Path(__file__).resolve().parent).output("describe", "--tags", "--always", "--dirty", timeout=2)
+    return (described or "").strip().lstrip("v") or "0.0.0-dev"  # no git, or a slow one
 
 
 VERSION = _detect_version()
@@ -3488,7 +3478,7 @@ def listing_group(p: Path) -> str:
         i = len(parts) - 1 - parts[::-1].index("agents")
         sub = parts[i + 1] if len(parts) > i + 2 else ""
         base = short_path(str(Path(*parts[: i + 1])))
-        return f"{base}/{sub}" if sub else base
+        return f"{base}/{printable(sub)}" if sub else base
     if "skills" in parts:
         i = len(parts) - 1 - parts[::-1].index("skills")
         return short_path(str(Path(*parts[: i + 1])))
@@ -4029,16 +4019,7 @@ def _git_ignored(path: Path) -> bool:
     cwd = path.parent
     while not cwd.is_dir() and cwd != cwd.parent:
         cwd = cwd.parent
-    try:
-        r = subprocess.run(
-            ["git", "check-ignore", "-q", "--", str(path)],
-            cwd=cwd,
-            capture_output=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0
+    return is_ignored(cwd, str(path))
 
 
 def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
@@ -4872,7 +4853,7 @@ def section_titles() -> dict:
 
 def home_path(p: str) -> str:
     home = str(Path.home())
-    return "~" + p[len(home) :] if p.startswith(home) else p
+    return printable("~" + p[len(home) :] if p.startswith(home) else p)
 
 
 def proposal_fr(p: dict) -> str:  # noqa: PLR0911
@@ -5961,16 +5942,23 @@ def _change_details(path: Path, old: str, new: str) -> list[str]:
 
 def _unified_diff(path: Path, old: str, new: str) -> list[str]:
     rel = short_path(str(path))
-    return list(
-        difflib.unified_diff(
-            old.splitlines(),
-            new.splitlines(),
-            fromfile=f"a/{rel}",
-            tofile=f"b/{rel}",
-            lineterm="",
-            n=2,
-        )
+    lines = difflib.unified_diff(
+        old.splitlines(), new.splitlines(), fromfile=f"a/{rel}", tofile=f"b/{rel}", lineterm="", n=2
     )
+    return [printable_lines(line) for line in lines]
+
+
+def _previews(rep: Report) -> list[str]:
+    """What --fix would write, move or make executable."""
+    changes = [(f"a{p}", f"b{p}", old, new) for p, (old, new) in rep.edits.items()]
+    changes += [("/dev/null", f"b{p}", "", content) for p, (content, _) in rep.new_files.items()]
+    out = []
+    for before, after, old, new in changes:
+        names = (printable(before), printable(after))
+        difference = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), *names))
+        out.append(printable_lines(redact(difference)))
+    out += [f"chmod +x {printable(str(p))}" for p in rep.chmods]
+    return out + [f"mv {short_path(str(s))} {short_path(str(d))}" for s, d in rep.moves]
 
 
 def render_text(  # noqa: C901, PLR0912
@@ -6042,14 +6030,7 @@ def render_text(  # noqa: C901, PLR0912
                 f"acted on with --fix / -i){r0}"
             )
     if not fix and not quiet:
-        for p, (old, new) in rep.edits.items():
-            out.append(
-                redact("".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"a{p}", f"b{p}")))
-            )
-        for p, (content, _) in rep.new_files.items():
-            out.append(redact("".join(difflib.unified_diff([], content.splitlines(True), "/dev/null", f"b{p}"))))
-        out += [f"chmod +x {p}" for p in rep.chmods]
-        out += [f"mv {short_path(str(s))} {short_path(str(d))}" for s, d in rep.moves]
+        out += _previews(rep)
     out.append(render_summary(rep, fix, color, quiet, fixed, applied, failures, backups))
     return "\n".join(out)
 
@@ -6058,9 +6039,9 @@ def short_path(p: str) -> str:
     try:
         rel = os.path.relpath(p.split(":")[0] if re.search(r":\d+$", p) else p)
         rel = rel + p[len(p.split(":")[0]) :] if re.search(r":\d+$", p) else rel
-        return rel if not rel.startswith("../../..") else p
+        return printable(rel if not rel.startswith("../../..") else p)
     except ValueError:
-        return p
+        return printable(p)
 
 
 GROUP_THRESHOLD = 5
@@ -6645,8 +6626,9 @@ def render_markdown_report(rep: Report, fixed: list[Finding], repos: list[Path],
     out += [f"- Repositories: {len(repos)}", f"- {VERSION}", ""]
     out += ["## Detected profile", ""]
     for prof in getattr(rep, "project_profiles", []):
+        signals = printable(", ".join(prof["signals"]))
         out.append(
-            f"- `{prof['path']}`: {prof['kind']} ({prof['confidence']} confidence); signals: {', '.join(prof['signals'])}"
+            f"- `{printable(prof['path'])}`: {prof['kind']} ({prof['confidence']} confidence); signals: {signals}"
         )
     if len(repos) > 1:
         out += [
@@ -6659,17 +6641,18 @@ def render_markdown_report(rep: Report, fixed: list[Finding], repos: list[Path],
         pending_all = audit_pending(rep)
         for r in sorted(repos):
             prefix = str(r) + "/"
-            mine = [f for f in rep.findings if str(f.path) == str(r) or str(f.path).startswith(prefix)]
+            shown = printable(prefix)  # a finding holds its path as it is displayed
+            mine = [f for f in rep.findings if f"{f.path}/" == shown or str(f.path).startswith(shown)]
             n = {lvl: sum(1 for f in mine if f.level == lvl) for lvl in ("error", "warn", "info")}
             pend = sum(1 for p in pending_all if p.startswith(prefix))
-            out.append(f"| `{r.name}` | {n['error']} | {n['warn']} | {n['info']} | {pend} |")
+            out.append(f"| `{printable(r.name)}` | {n['error']} | {n['warn']} | {n['info']} | {pend} |")
     counts = {lvl: rep.count(lvl) for lvl in ("error", "warn", "info")}
     out += ["", "## Summary", "", f"- errors: {counts['error']}, warnings: {counts['warn']}, info: {counts['info']}"]
     out.append(f"- fixed in this run: {len(fixed)}")
     if audit:
         pending = audit_pending(rep)
         out += [f"- would change with --fix --generate: {len(pending)} file(s)", ""]
-        out += [f"  - `{p}`" for p in pending]
+        out += [f"  - `{printable(p)}`" for p in pending]
     out += ["", "## Needs a human decision", ""]
     manual = [finding_feedback(f) for f in rep.findings if not f.fixable]
     if not manual:
@@ -6713,7 +6696,7 @@ def _audit_text(rep: Report) -> str:
         f"Audit (lecture seule) : {len(pending)} fichier(s) changeraient avec --fix --generate :",
         f"Audit (read-only): {len(pending)} file(s) would change with --fix --generate:",
     )
-    return head + "\n" + "\n".join(f"  {p}" for p in pending)
+    return head + "\n" + "\n".join(f"  {printable(p)}" for p in pending)
 
 
 def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912, PLR0915
@@ -7049,11 +7032,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     if args.list_plugins:
         trust = _PLUGIN_REGISTRY.trust
         dirs = ", ".join(str(d) for d in plugin_dirs(args.plugin_dir)) or "(none)"
-        print(f"plugin dirs: {dirs}")
+        print(f"plugin dirs: {printable(dirs)}")
         for path, reason in trust.skipped if trust else []:
-            print(f"  skipped ({reason}): {path}  (pass --plugin-dir to trust it)")
+            print(f"  skipped ({reason}): {printable(str(path))}  (pass --plugin-dir to trust it)")
         for path in trust.deprecated if trust else []:
-            print(f"  deprecated location: {path}  (move to {PluginTrust.user_dir()})")
+            print(f"  deprecated location: {printable(str(path))}  (move to {PluginTrust.user_dir()})")
         print(f"loaded plugins ({len(_PLUGINS_LOADED)}): " + (", ".join(_PLUGINS_LOADED) or "(none)"))
         print(f"registered checks: {len(_PLUGIN_CHECKS)}")
         for code, scope, _ in _PLUGIN_CHECKS:
@@ -7099,7 +7082,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     targets = [] if args.user_only else [r.expanduser().resolve() for r in (args.repos or [Path.cwd()])]
     for r in targets:
         if not r.is_dir():
-            print(f"not a directory: {r}", file=sys.stderr)
+            print(f"not a directory: {printable(str(r))}", file=sys.stderr)
             return 2
     DISCOVERY.clear()
     repos = [repo for t in targets for repo in discover_repos(t)]
@@ -7194,7 +7177,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                     rep.add("error", "GRAPHIFY_FAILED", repo, message[:1000])
                 else:
                     log(1, f"Graphify indexed {repo}")
-                    print(f"Graphify: indexed {repo}")
+                    print(f"Graphify: indexed {printable(str(repo))}")
     if args.report:
         problem = write_report(args.report, repos, render_markdown_report(rep, fixed, repos, args.audit))
         if problem:

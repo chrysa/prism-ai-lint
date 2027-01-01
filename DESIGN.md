@@ -68,8 +68,9 @@ already given by a word or symbol. **[implemented]**
   failed. **[implemented]** (D-058)
 - **Whose items:** the review names the scope and the folder of a family; it never mixes the items of the user with
   those of a repository. **[implemented]** (D-058)
-- **Untrusted text:** names, descriptions, paths and diffs of scanned files are printed without control characters,
-  so none of them can drive the terminal. **[implemented]**
+- **Untrusted text:** names, descriptions, paths and diffs of scanned files show a `?` for each control, invisible or
+  direction character, and a name stays on one line. So none of them can drive the terminal or add a line of its own.
+  **[implemented]** (D-059)
 - **Empty state:** a clean run says so explicitly. **[implemented]**
 - **Unreadable input:** a file that can not be read is listed (`FILE_NOT_SCANNED`), never counted
   as clean. **[implemented]**

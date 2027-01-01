@@ -7,11 +7,13 @@ import json
 import os
 import re
 import stat
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from prism_ai_lint.report import printable
+from prism_ai_lint.scan_git import ScanGit
 
 if TYPE_CHECKING:
     from prism_ai_lint.report import Report
@@ -59,7 +61,7 @@ def log(level: int, msg: str, indent: int = 0) -> None:
         state.debug_log_fh.write(f"{timestamp} [{level}] {'  ' * indent}{msg}\n")
         state.debug_log_fh.flush()
     if state.verbosity >= level:
-        line = f"{'  ' * indent}{ {1: '·', 2: '»', 3: 'debug'}.get(level, '·') } {msg}"
+        line = f"{'  ' * indent}{ {1: '·', 2: '»', 3: 'debug'}.get(level, '·') } {printable(msg)}"
         print(f"\033[2m{line}\033[0m" if _COLOR_ERR else line, file=sys.stderr)
 
 
@@ -171,19 +173,7 @@ def lenient_json(raw: str) -> tuple[Any, bool]:  # noqa: C901
 
 def git(repo: Path, *args: str) -> str | None:
     log(3, "git -C " + str(repo) + " " + " ".join(args))
-    try:
-        res = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return res.stdout if res.returncode == 0 else None
+    return ScanGit(repo).output(*args)
 
 
 def is_ignored(repo: Path, rel: str) -> bool:

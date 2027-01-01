@@ -4,14 +4,23 @@ Why the project is the way it is — the rationale an agent would otherwise re-d
 undo) each session. History of *what* changed is in [CHANGELOG.md](CHANGELOG.md); this file
 records *why*. Newest first. Each entry: decision, why, and what would reverse it.
 
+## D-059 · A scan runs nothing that the repository names, and prints what its names hide
+Every git call goes through `GitRunner`, and those of a scan through `ScanGit`: file monitor and signature check off, no
+protocol allowed. Each name or text of a scanned file passes `printable` (one line) or `printable_lines` (a diff) before
+it reaches the terminal: a line break, an escape, an invisible or a direction mark shows as `?`. `home_path` and
+`short_path` do it by themselves. **Why:** the settings of a repository can name programs, which git starts for a mere
+question; a clone does not bring these settings, an archive or a shared folder does. A folder name could add a line of
+advice to the review. **Cost:** a partial clone is not completed during a scan, and some emoji show a `?`.
+**Reverse when:** never; a new output mode joins `tests/test_terminal_text.py`.
+
 ## D-058 · A review action is checked as a whole, and its undo is on disk before it
 Every change of the `-i` review goes through `ReviewMover` (items) or `ReviewWriter` (texts). Sources, destinations,
 write scope (D-051), access rights, the new text and the registry files of a plugin are all checked before the first
 change, so a refused action leaves everything in place and the review goes on. Nothing is replaced: a taken name gets
 another name or a refusal. A generated plugin is always a new one: items that joined a plugin the user has enabled
 would load in every project. A family has the items of one folder only: one agent of a repository made a family of two
-agents of the user, and took them along. A JSON file to rewrite is read by `JsonObjectFile`, which refuses anything but an object.
-The undo command is in `restore.sh` before the change it undoes. The script runs the last action first, leaves alone a
+agents of the user, and took them along. A JSON file to rewrite is read by `JsonObjectFile`, which refuses anything
+but an object. The undo command is in `restore.sh` before the change it undoes. The script runs the last action first, leaves alone a
 place that holds something else since then, and keeps each text that it replaces. It marks each finished step, so a
 second run does the rest and nothing twice, and a step waits for the later steps of the same place. Every write gives a
 file all of its new content or leaves it as it was (`WholeFile`), for `--fix` as well. **Why:** through a linked folder the
@@ -27,8 +36,9 @@ that ships the next link. `Report.repairs_of` notes the repository of each repai
 marketplace source, a hook command or `core.hooksPath` that names another folder gets a finding, not a write. Its policy
 file counts for that repository only (`ScanPolicies`): the first file found used to decide for the whole scan, so one
 repository could give another one an `allow` rule, or a baseline without `deny` rules. The files of the user, and what no
-single repository decides, follow `--policy`, a scanned home or config folder, else the built-in defaults. **Cost:** a link from one scanned repository into another one is refused too. **Reverse when:**
-never for the checks; the marketplace part can go once Claude Code offers its own way to park skills and agents.
+single repository decides, follow `--policy`, a scanned home or config folder, else the built-in defaults.
+**Cost:** a link from one scanned repository into another one is refused too. **Reverse when:** never for the checks;
+the marketplace part can go once Claude Code offers its own way to park skills and agents.
 
 ## D-057 · A grant that Claude Code ignores is reported, never made to work
 `Write(src/**)`, `Bash(git:* log)`, `LS` or `Bash(rtk x)` for a command rtk does not rewrite grant nothing in `allow`.
