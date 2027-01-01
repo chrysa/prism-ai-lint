@@ -12,6 +12,7 @@ from prism_ai_lint.agents_adapter import AgentsAdapter
 from prism_ai_lint.claude_adapter import ClaudeAdapter
 from prism_ai_lint.codex_adapter import CodexAdapter
 from prism_ai_lint.report import printable, printable_lines
+from prism_ai_lint.whole_file import WholeFile
 
 ADAPTERS = {a.name: a for a in (ClaudeAdapter(), CodexAdapter(), AgentsAdapter())}
 
@@ -193,10 +194,13 @@ class AgentConverter:
         if reason := self._target_refusal(seen=seen, current=current, output=output, preview=preview_existing):
             return {"applied": False, "reason": reason}
         try:
-            data = output.encode("utf-8")  # before the target is opened: a source name may not be UTF-8
+            data = output.encode("utf-8")  # before the undo is written: a source name may not be UTF-8
             if backup is not None:
                 backup(target_path, current)
-            target_path.write_bytes(data)
+            if current is None:
+                WholeFile.create(target_path, data)
+            else:
+                WholeFile.rewrite(target_path, data)
         except (OSError, UnicodeError) as error:
             return {"applied": False, "reason": f"write failed: {error}"}
         return {"applied": True, "path": target_path.name}

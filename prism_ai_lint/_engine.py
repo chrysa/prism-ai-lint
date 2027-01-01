@@ -6587,7 +6587,7 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
         shutil.copy2(place, copy_of_old)
         restore.give_back(copy_of_old, place)
 
-    any_applied = failed = False
+    failed = False
     for root in roots:
         target_path = root / ADAPTERS[args.convert_to].target
         existing = converter._read(root, target_path, AgentContract())
@@ -6596,9 +6596,8 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
         )
         result = "applied" if outcome["applied"] else f"skipped — {outcome['reason']}"
         print(printable(f"{short_path(str(target_path))}: {result}"))
-        any_applied = any_applied or outcome["applied"]
         failed = failed or not (outcome["applied"] or outcome["reason"] == ALREADY_CONVERTED)
-    if any_applied:
+    if restore:  # a write that failed has its undo as well
         print(f"Backup + undo: {home_path(str(restore.script))}  (run it to revert)")
     return 1 if failed else 0
 

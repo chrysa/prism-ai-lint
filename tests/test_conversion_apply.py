@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 import pytest
+from test_whole_file import OLD, TOO_LONG, full_disk
 
 UNDO = ".cache/prism-ai-lint/trash/*/restore.sh"
 APPLY = ("--convert-from", "claude", "--convert-to", "codex", "--apply-conversion", "--approve-conversion")
@@ -181,6 +182,36 @@ def test_no_undo_no_new_target(sec_box):
     proc = sec_box.run(str(repo), *APPLY)
     assert proc.returncode == 1 and "write failed" in proc.stdout
     assert not (repo / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("old", [None, OLD], ids=["new target", "changed target"])
+def test_a_target_that_can_not_be_written_whole_stays_as_it_was(linter_module, sec_box, capsys, old):
+    """Red on 2219343: AGENTS.md was cut at the limit, and nothing said where its old text was."""
+    repo = sec_box.make_repo({"CLAUDE.md": TOO_LONG} | ({"AGENTS.md": old} if old else {}))
+    with full_disk():
+        assert linter_module.main([str(repo), *APPLY]) == 1
+    target = repo / "AGENTS.md"
+    assert (target.read_text() if target.exists() else None) == old
+    said = capsys.readouterr().out
+    assert "write failed" in said
+    (script,) = sec_box.home.glob(UNDO)
+    assert "restore.sh" in said
+    assert subprocess.run(["sh", str(script)], check=False).returncode == 0
+    assert (target.read_text() if target.exists() else None) == old
+
+
+def test_a_new_target_never_lands_on_what_came_in_between(linter_module, sec_box):
+    """Red on 2219343: the write followed a link that was made after the check."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n"})
+    place = sec_box.outside / "AGENTS.md"
+
+    def link_it(path, _old):
+        path.symlink_to(place)
+
+    options = {"approved": True, "preview_existing": None, "backup": link_it}
+    out = _converter(linter_module).apply(repo, "claude", "codex", **options)
+    assert out["applied"] is False
+    assert not place.exists()
 
 
 def test_a_source_name_that_is_not_utf8_empties_no_target(linter_module, tmp_path):
