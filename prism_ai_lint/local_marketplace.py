@@ -18,10 +18,11 @@ class LocalMarketplace:
     KEBAB = re.compile(rf"[a-z0-9][a-z0-9-]{{0,{MAX_NAME - 1}}}")
 
     def __init__(self, policy: dict) -> None:
+        self.folder = config_dir() / "local-marketplace"
         # The policy may come from a scanned project: only a plain kebab-case name may reach the user's settings.
         name = str(policy["restructure"]["marketplace_name"])
         self.name = name if self.KEBAB.fullmatch(name) else "personal"
-        self.folder = config_dir() / "local-marketplace"
+        self.name = self._catalogue().data["name"]  # a catalogue that is there keeps its name
 
     def plugin_folder(self, plugin: str) -> Path:
         # The name becomes a directory under the marketplace: never let it leave it.
@@ -32,16 +33,14 @@ class LocalMarketplace:
     def free_plugin(self, name: str) -> str:
         """name, or name-2, name-3... when it is taken. The items of a scanned repository never join a plugin
         that is there already: where the user has enabled it, they would load in every project."""
-        listed = {entry.get("name") for entry in self._catalogue().data["plugins"]}
+        taken = {entry.get("name") for entry in self._catalogue().data["plugins"]}
         enabled = self._user_settings().data.get("enabledPlugins")
+        if isinstance(enabled, dict):
+            taken |= {key.partition("@")[0] for key in enabled}  # of any marketplace: this folder may have had its name
         for number in itertools.count(1):
             suffix = "" if number == 1 else f"-{number}"
             plugin = name[: self.MAX_NAME - len(suffix)] + suffix
-            if not (
-                plugin in listed
-                or (isinstance(enabled, dict) and f"{plugin}@{self.name}" in enabled)
-                or os.path.lexists(self.plugin_folder(plugin))
-            ):
+            if plugin not in taken and not os.path.lexists(self.plugin_folder(plugin)):
                 break
         return plugin
 
@@ -57,7 +56,9 @@ class LocalMarketplace:
 
     def _catalogue(self) -> JsonObjectFile:
         catalogue = JsonObjectFile(self.folder / ".claude-plugin" / "marketplace.json")
-        catalogue.data.setdefault("name", self.name)
+        name = catalogue.data.setdefault("name", self.name)
+        if not (isinstance(name, str) and self.KEBAB.fullmatch(name)):
+            raise OSError(f"{catalogue.path}: the name {name!r} is not in kebab-case; repair it first")
         catalogue.data.setdefault("owner", {"name": "local"})
         plugins = catalogue.data.setdefault("plugins", [])
         if not isinstance(plugins, list) or not all(isinstance(entry, dict) for entry in plugins):

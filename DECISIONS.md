@@ -9,7 +9,8 @@ Every change of the `-i` review goes through `ReviewMover` (items) or `ReviewWri
 write scope (D-051), access rights, the new text and the registry files of a plugin are all checked before the first
 change, so a refused action leaves everything in place and the review goes on. Nothing is replaced: a taken name gets
 another name or a refusal. A generated plugin is always a new one: items that joined a plugin the user has enabled
-would load in every project. A JSON file to rewrite is read by `JsonObjectFile`, which refuses anything but an object.
+would load in every project. A family has the items of one folder only: one agent of a repository made a family of two
+agents of the user, and took them along. A JSON file to rewrite is read by `JsonObjectFile`, which refuses anything but an object.
 The undo command is in `restore.sh` before the change it undoes. The script runs the last action first, leaves alone a
 place that holds something else since then, and keeps each text that it replaces. It marks each finished step, so a
 second run does the rest and nothing twice, and a step waits for the later steps of the same place. Every write gives a

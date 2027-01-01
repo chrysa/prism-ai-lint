@@ -4271,6 +4271,25 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
     return {path: (text, "\n".join(replacement) + "\n"), skill: ("", content)}
 
 
+def _command_move(p: dict) -> dict[Path, Path]:
+    return {p["path"]: p["root"] / "skills" / p["path"].stem / "SKILL.md"}
+
+
+def known_refusal(p: dict, policy: dict) -> str | None:
+    """Why the action of a proposal can not pass as things are, or None. The review says it instead of asking."""
+    unused = RestoreLog.new_session()  # nothing is written before the first change
+    try:
+        if p["kind"] == "procedure-to-skill":
+            ReviewWriter(ensure_in_scope, unused).check(proposal_edits(p, policy))
+        elif p["kind"] == "command-to-skill":
+            ReviewMover(ensure_in_scope, unused).check(_command_move(p))
+        elif p["kind"] == "skill-family":
+            ReviewMover.check_links(p["dirs"])
+    except OSError as error:
+        return str(error)
+    return None
+
+
 def _apply_proposal_edits(edits: dict[Path, tuple[str, str]], restore: RestoreLog) -> None:
     ReviewWriter(ensure_in_scope, restore).write(edits)
 
@@ -4363,9 +4382,8 @@ def _apply_split_proposal(p: dict, policy: dict, restore: RestoreLog) -> str:
 
 
 def _apply_command_proposal(p: dict, restore: RestoreLog) -> str:
-    cmd_file: Path = p["path"]
-    ReviewMover(ensure_in_scope, restore).move({cmd_file: p["root"] / "skills" / cmd_file.stem / "SKILL.md"})
-    return f"/{cmd_file.stem} is now a skill (same command name)"
+    ReviewMover(ensure_in_scope, restore).move(_command_move(p))
+    return f"/{p['path'].stem} is now a skill (same command name)"
 
 
 def _apply_text_proposal(
@@ -5122,7 +5140,8 @@ def _tui_app() -> TuiApp:
             home_path=home_path,
             config_dir=config_dir,
             session_duplicates=DuplicateFinder.in_sessions,
-            is_generated_family=DuplicateFinder.is_generated_family,
+            split_families=DuplicateFinder.split,
+            known_refusal=known_refusal,
             compute_proposals=compute_proposals,
             frontmatter_of=frontmatter_of,
             _writable=_writable,

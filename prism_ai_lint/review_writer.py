@@ -23,7 +23,9 @@ class ReviewWriter(ReviewChange):
                 raise OSError(f"{path}: {why}; review it again")
             WholeFile.encoded(path, new)
             if not path.exists():
-                self.check_folder(self.nearest_folder(path))
+                nearest = self.nearest_folder(path)
+                self.check_folder(nearest)
+                self.check_names(path, nearest)
                 if path.is_symlink():  # its target is what the write makes
                     self.check_folder(path.resolve().parent)
             elif not os.access(path, os.W_OK):

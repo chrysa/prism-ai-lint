@@ -63,7 +63,11 @@ already given by a word or symbol. **[implemented]**
   the backup is. A failure to apply is listed, never reported as fixed. **[implemented]**
 - **Refused review action:** says which path stopped it and why, changes nothing, counts as a failed action, and
   the review goes on with the next item. The final report lists it as `WRITE_FAILED`, so the exit code is 1. A
-  proposal that an earlier choice made pointless is skipped, and counts as skipped. **[implemented]** (D-058)
+  proposal that an earlier choice made pointless, or that a taken name or a link already rules out, is shown with
+  the reason instead of a question, and counts as skipped. An action that Ctrl-C stopped half way counts as
+  failed. **[implemented]** (D-058)
+- **Whose items:** the review names the scope and the folder of a family; it never mixes the items of the user with
+  those of a repository. **[implemented]** (D-058)
 - **Untrusted text:** names, descriptions, paths and diffs of scanned files are printed without control characters,
   so none of them can drive the terminal. **[implemented]**
 - **Empty state:** a clean run says so explicitly. **[implemented]**

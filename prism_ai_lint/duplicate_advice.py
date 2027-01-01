@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections import defaultdict
 from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
@@ -40,7 +41,8 @@ class DuplicateAdvice:
 
     @staticmethod
     def scope_of(member: dict) -> str:
-        return "utilisateur" if member["path"].is_relative_to(config_dir()) else "projet"
+        """A repository can lie below the folder of the user: where the item was found counts, not its path."""
+        return "utilisateur" if member["root"].resolve() == config_dir().resolve() else "projet"
 
     @staticmethod
     def _text(member: dict) -> str:
@@ -141,7 +143,8 @@ class DuplicateAdvice:
         going = {i: members[i]["path"].parent.resolve() / members[i]["path"].name for i in remove}
         while going:
             stay = [m["file"] for i, m in enumerate(members) if i not in going]
-            stay += [link for link in self.links if not self._inside(link.parent.resolve() / link.name, going)]
+            links = {link for place in going.values() for link in self._links_into.get(place, ())}
+            stay += [link for link in links if not self._inside(link.parent.resolve() / link.name, going)]
             needed = {i for path in stay for step in LinkSteps.of(path) for i in self._inside(step, going)}
             if not needed:
                 break
@@ -151,6 +154,16 @@ class DuplicateAdvice:
     @staticmethod
     def _inside(path: Path, going: dict[int, Path]) -> list[int]:
         return [i for i, place in going.items() if path.is_relative_to(place)]
+
+    @cached_property
+    def _links_into(self) -> dict[Path, set[Path]]:
+        """For each place: the links that went through it, or through something inside it, when the review began."""
+        found: dict[Path, set[Path]] = defaultdict(set)
+        for link in self.links:
+            for step in LinkSteps.of(link):
+                for place in (step, *step.parents):
+                    found[place].add(link)
+        return found
 
     @cached_property
     def links(self) -> list[Path]:

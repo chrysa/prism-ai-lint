@@ -35,17 +35,21 @@ An action is checked as a whole before its first change. When one item cannot mo
 folder is a link that leaves its repository, a name is taken in `parked/`, a folder is
 read-only, a settings file is not valid JSON), the action is refused, every item stays in
 place and the review goes on with the next one. The final report then lists a
-`WRITE_FAILED` error, and the exit code is 1. Long skills are split without replacing a
+`WRITE_FAILED` error, and the exit code is 1. So it does for an action that Ctrl-C stopped
+half way. When a taken name or a link already rules an action out, the review says so
+instead of asking, and that is no failure. Long skills are split without replacing a
 file of `references/`: a taken name gets a number (`notes-2.md`). A plugin made by the
 review is always a new one (`kit-skills-2`): it never adds items to a plugin that you may
-have enabled already. The advice on
+have enabled already. Your items and those of a repository never form one family: what a
+repository ships cannot take yours along. The advice on
 duplicates only removes the copy of a text that stays (header included, `name` aside), or a
 command of the same text as the skill that hides it. Items that share a name or are only
 similar are yours to judge. A copy that something else still needs stays as well: a link
 that stays goes through it, or it has support files that the kept copy lacks.
 
 The policy file of a scanned repository decides about that repository only. For your own
-files (skills and memory of the user scope, default model, marketplace name), the review
+files (skills and memory of the user scope, default model, marketplace name when there is
+no local marketplace yet), the review
 uses `--policy FILE`, or the policy of a scanned home or config folder, else the built-in
 defaults. Procedures of your own memory (`~/.claude/CLAUDE.md`) are proposed with `--user`,
 or when your home or config folder is itself scanned.

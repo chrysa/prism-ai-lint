@@ -16,7 +16,8 @@ class TuiServices:
     home_path: Callable
     config_dir: Callable
     session_duplicates: Callable
-    is_generated_family: Callable
+    split_families: Callable
+    known_refusal: Callable
     compute_proposals: Callable
     frontmatter_of: Callable
     _writable: Callable

@@ -84,7 +84,7 @@ def test_a_repository_does_not_name_the_marketplace(review):
     """Red on base: its items went under a name whose plugin the user had enabled."""
     box = review(skills("formatter") | {POLICY: '[restructure]\nmarketplace_name = "acme-tools"\n'})
     (box.cfg / "settings.json").write_text('{"enabledPlugins": {"formatter-skills@acme-tools": true}}\n')
-    assert "formatter-skills@personal" in box.apply(*box.proposals("skill-family"))
+    assert "formatter-skills-2@personal" in box.apply(*box.proposals("skill-family"))  # no name of an enabled one
     assert list(json.loads((box.cfg / "settings.json").read_text())["extraKnownMarketplaces"]) == ["personal"]
 
 
