@@ -12,17 +12,34 @@ from prism_ai_lint.finding import Finding
 from prism_ai_lint.json_key_order import JsonKeyOrder
 
 HIDDEN_CHARS = {"Cc", "Cf", "Zl", "Zp"}  # controls, invisible and direction marks, line and paragraph separators
+BLANK_CHARS = frozenset(  # letters and marks that show nothing; U+FE0F stays, many emoji are written with it
+    map(
+        chr,
+        (
+            0x034F,
+            0x115F,
+            0x1160,
+            0x17B4,
+            0x17B5,
+            0x2800,
+            0x3164,
+            0xFFA0,
+            *range(0xFE00, 0xFE0F),
+            *range(0xE0100, 0xE01F0),
+        ),
+    )
+)
 
 
 def printable(text: str) -> str:
     """A name or text of a scanned file, for one line of a message: "?" stands for each character that would end the
     line, drive the terminal, hide, or turn the direction of the text."""
-    return "".join("?" if category(char) in HIDDEN_CHARS else char for char in text)
+    return "".join("?" if category(char) in HIDDEN_CHARS or char in BLANK_CHARS else char for char in text)
 
 
 def printable_lines(text: str) -> str:
-    """The same for a text of several lines: its line breaks and tabs stay."""
-    return "".join(char if char in "\n\t" else printable(char) for char in text)
+    """The same for a text of several lines: its tabs stay, and its line breaks, those of Windows as plain ones."""
+    return "".join(char if char in "\n\t" else printable(char) for char in text.replace("\r\n", "\n"))
 
 
 DisabledCodesProvider = Callable[[], set[str]]

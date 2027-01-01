@@ -33,6 +33,9 @@ class DuplicateAdvice:
         extra: dict[int, str] = {}
         for same in copies.values():
             extra |= self._extra_copies(members, same)
+        scopes = [self.scope_of(member) for member in members]
+        if "projet" in scopes:  # two items of the user can meet only through what a repository ships
+            extra = {i: reason for i, reason in extra.items() if scopes[i] == "projet"}
         if safe := self.removable(members, sorted(extra)):
             return safe, " ; ".join(dict.fromkeys(extra[i] for i in safe))
         if extra:
@@ -97,6 +100,10 @@ class DuplicateAdvice:
             (
                 len(kinds) > 1,
                 "types différents (skill, commande, agent) : l'un ne remplace pas l'autre, rien n'est proposé",
+            ),
+            (
+                alike and two_scopes,
+                "même texte, mais rien à retirer du projet : tes propres doublons ont leur groupe à part",
             ),
             (alike, "même texte, mais fichiers joints différents : à toi de juger"),
             (why == "DUP_SIMILAR", "proches mais pas identiques : à toi de juger (rien n'est proposé par défaut)"),

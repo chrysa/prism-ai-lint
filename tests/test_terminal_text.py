@@ -21,7 +21,14 @@ def test_a_name_stays_on_one_line_and_shows_what_it_hides():
 
 
 def test_a_text_of_several_lines_keeps_its_lines_and_tabs():
-    assert printable_lines("a\n\tb\x1b[2J\r\n\u202ec") == "a\n\tb?[2J?\n?c"
+    assert printable_lines("a\n\tb\x1b[2J\r\n\u202e\rc") == "a\n\tb?[2J\n??c"
+
+
+def test_a_character_that_shows_nothing_is_shown():
+    """Red on 6b04fe6: fillers and variation selectors are letters or marks for Unicode, and hide as well."""
+    for code in (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFE00, 0xFE0E, 0xFFA0, 0xE0100, 0xE01EF):
+        assert printable(f"a{chr(code)}b") == "a?b", hex(code)
+    assert printable("\u26a0\ufe0f") == "\u26a0\ufe0f"  # the usual form of many emoji
 
 
 def hostile():
@@ -105,3 +112,49 @@ def test_the_report_file_shows_the_odd_names_and_counts_their_findings(sec_box):
     assert counts[0] == counts[1]
     assert int(counts[0][0]) > 0
     assert {char for char in text if unicodedata.category(char) in HIDDEN} == {"\n"}
+
+
+def test_the_critical_diff_keeps_its_lines(review, capsys):
+    """Red on 6b04fe6: the text to approve was one line, with a question mark for each line break."""
+    box = review({"CLAUDE.md": procedure("Deploy")})
+    box.session(reply=lambda prompt="": "" if "Sections" in prompt or "approve" in prompt else "o")
+    said = capsys.readouterr().out
+    shown = said[said.index("CRITICAL CONTENT") :].splitlines()
+    assert any(line.startswith("--- before/") for line in shown)
+    assert "-1. GUIDE step 1" in shown
+
+
+def test_the_flags_of_the_current_folder_do_not_add_a_line(sec_box):
+    """Red on 6b04fe6: the warning about an unknown flag printed its name as it is."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n", ".prism-ai-lint.toml": '[flags]\n"x\\nFORGED\\u001b[31m" = 1\n'})
+    said = sec_box.run(str(repo), "--no-cli", cwd=repo).stderr
+    assert "x?FORGED?[31m" in said
+
+
+def test_a_changed_json_key_does_not_add_a_line(linter_module, tmp_path):
+    """Red on 6b04fe6: --fix -v lists the keys that changed."""
+    (_, keys) = linter_module._change_details(tmp_path / "x.json", "{}", json.dumps({"a" + ODD: 1}))
+    assert keys == "added key(s): a?FORGED???[31m?z"
+
+
+def test_the_progress_bar_shows_an_odd_folder_on_its_line(linter_module, monkeypatch, capsys):
+    """Red on 6b04fe6: the name of a folder drove the terminal."""
+    monkeypatch.setattr(linter_module.state, "progress", True)
+    linter_module.progress(1, 2, "a" + ODD)
+    assert "a?FORGED" in capsys.readouterr().err
+
+
+def test_the_guard_names_a_policy_file_on_one_line(sec_box):
+    """Red on 6b04fe6: the path of a policy that can not be read is part of the message."""
+    repo = sec_box.make_repo({".prism-ai-lint.toml": "x = [\n"}, "repo" + ODD)
+    done = sec_box.run("--guard", cwd=repo)
+    assert done.returncode == 2
+    assert "repo?FORGED" in done.stderr
+
+
+def test_the_debug_log_takes_any_file_name(sec_box):
+    """Red on 6b04fe6: a name that is not UTF-8 ended the scan with a traceback."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n"}, "repo\udcff")
+    log = sec_box.outside / "debug.log"
+    assert sec_box.run(str(repo), "--no-cli", "--debug-log", str(log)).returncode in {0, 1}
+    assert "repo\\udcff" in log.read_text()

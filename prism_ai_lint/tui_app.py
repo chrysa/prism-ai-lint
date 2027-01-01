@@ -17,7 +17,7 @@ from prism_ai_lint._reference import safe_model
 from prism_ai_lint._runtime import item_folders, read_text
 from prism_ai_lint.content_validation import CriticalContentValidator
 from prism_ai_lint.json_object_file import JsonObjectFile
-from prism_ai_lint.report import Finding, Report, printable
+from prism_ai_lint.report import Finding, Report, printable, printable_lines
 from prism_ai_lint.restore_log import RestoreLog
 from prism_ai_lint.review_mover import ReviewMover
 from prism_ai_lint.review_writer import ReviewWriter
@@ -594,7 +594,7 @@ class TuiApp:
                     tofile=f"after/{self.services.home_path(str(path))}",
                 )
             )
-            print(printable(self.services.redact(difference)))
+            print(printable_lines(self.services.redact(difference)))
         print("  Critical files: " + ", ".join(self._home(path) for path in critical))
         if self.full_yes:
             return True
