@@ -87,6 +87,10 @@ class SkillAgentChecker:
                     pass
                 rep.add("error", "SKILL_MISSING", d, "directory without SKILL.md")
                 return None
+            if alt.is_symlink():  # the copy would hold the text of a file that can be private
+                msg = f"{alt.name} must be named SKILL.md; it is a link (not copied: rename the link)"
+                rep.add("error", "SKILL_MISSING", d, msg)
+                return None
             if granted := self.granted(read_text(alt) or "", SKILL_GRANTS):
                 msg = f"{alt.name} must be named SKILL.md; that would switch on {granted} (not copied, decide by hand)"
                 rep.add("error", "SKILL_MISSING", d, msg)

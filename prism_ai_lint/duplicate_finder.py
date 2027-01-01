@@ -50,7 +50,7 @@ based work works working user users project projects""".split()
         return hashlib.sha256(body.encode()).hexdigest() if len(body) > cls.MIN_BODY else ""
 
     @classmethod
-    def _item(cls, kind: str, file: Path) -> dict[str, Any]:
+    def _item(cls, kind: str, file: Path, root: Path) -> dict[str, Any]:
         text = read_text(file) or ""
         meta = split_frontmatter(text)[0] or {}
         name = file.parent.name if kind == "skill" else file.stem
@@ -59,6 +59,7 @@ based work works working user users project projects""".split()
         desc = meta.get("description", "")
         return {
             "kind": kind,
+            "root": root,  # the folder of items that holds it: the one of the user, or of a repository
             "name": name,
             "path": file.parent if kind == "skill" else file,
             "file": file,
@@ -71,7 +72,7 @@ based work works working user users project projects""".split()
     @classmethod
     def collect(cls, roots: list[Path]) -> list[dict]:
         return [
-            cls._item(kind, file)
+            cls._item(kind, file, root)
             for root in roots
             for kind, pattern in cls.PATTERNS
             for file in sorted(root.glob(pattern))
@@ -153,14 +154,31 @@ based work works working user users project projects""".split()
         return sum(cls._follows(body, template) for body in bodies) >= cls.FAMILY_SHARE * len(members)
 
     @classmethod
+    def split(cls, groups: list[tuple[str, list[dict]]]) -> tuple[list[list[dict]], list[tuple[str, list[dict]]]]:
+        """The generated families of groups, and the groups that hold none. A family has the items of one root: what
+        a repository ships must not take the items of the user along."""
+        families: dict[frozenset[str], list[dict]] = {}
+        others = []
+        for why, members in groups:
+            by_root: dict[Path, list[dict]] = {}
+            if why == "DUP_SIMILAR" and cls.is_generated_family(members):
+                for member in members:
+                    by_root.setdefault(member["root"], []).append(member)
+            if found := [part for part in by_root.values() if cls.is_generated_family(part)]:
+                families |= {frozenset(str(member["path"]) for member in part): part for part in found}
+            else:
+                others.append((why, members))
+        return list(families.values()), others
+
+    @classmethod
     def check(cls, user_roots: list[Path], project_roots: list[Path], rep: Report) -> None:
         groups = cls.in_sessions(user_roots, project_roots)
         rep.stats["duplicate groups"] = len(groups)
-        for why, members in groups:
-            if why == "DUP_SIMILAR" and cls.is_generated_family(members):
-                cls._report_family(members, rep)
-            else:
-                cls._report_group(why, members, rep)
+        families, others = cls.split(groups)
+        for members in families:
+            cls._report_family(members, rep)
+        for why, members in others:
+            cls._report_group(why, members, rep)
         cls._report_copies(project_roots, rep)
 
     @staticmethod

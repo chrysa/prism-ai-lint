@@ -95,6 +95,7 @@ class TuiApp:
 
     def _count(self, action: str) -> None:
         self.done[action] = self.done.get(action, 0) + 1
+        self.counted_steps = len(self.restore)
 
     def _section_rule(self, title: str) -> None:
         self.t.rule(f"[{self.position}/{len(self.chosen)}] {title}")
@@ -224,6 +225,8 @@ class TuiApp:
                 self._run_section(code)
         except KeyboardInterrupt:
             print("\nReview interrupted; completed actions are listed below.")
+            if len(self.restore) > self.counted_steps:
+                self._failure(InterruptedError("the last action was stopped half way; restore.sh undoes it"))
         return self._summary()
 
     def _start_session(self, user_scope: bool) -> None:
@@ -233,12 +236,12 @@ class TuiApp:
         self.restore = RestoreLog.new_session()
         self.trash_root = self.restore.script.parent
         self.done: dict[str, int] = {}
+        self.counted_steps = 0  # of the undo, when the last action was counted
 
     def _inventory(self, rep: Report) -> None:
         # ---- inventory
         groups = self.services.session_duplicates(self.user_roots, self.project_roots)
-        self.families = [(w, m) for w, m in groups if w == "DUP_SIMILAR" and self.services.is_generated_family(m)]
-        self.dups = [(w, m) for w, m in groups if (w, m) not in self.families]
+        self.families, self.dups = self.services.split_families(groups)
         order = {"DUP_EXACT": 0, "DUP_NAME": 1, "DUP_SIMILAR": 2}
         self.dups.sort(key=lambda g: (order[g[0]], -len(g[1])))
         self.props = self.services.compute_proposals(self.roots, self.repos, self.policy)
@@ -422,8 +425,8 @@ class TuiApp:
             f"dans certains projets, un\n"
             f"plugin à activer là-bas est plus léger.{self.t.r}"
         )
-        for n, (_, members) in enumerate(self.families, 1):
-            members = [m for m in members if Path(m["path"]).exists()]
+        for n, family in enumerate(self.families, 1):
+            members = [m for m in family if Path(m["path"]).exists()]
             if len(members) < 2:  # noqa: PLR2004
                 continue
             names = [m["name"] for m in members]
@@ -434,6 +437,9 @@ class TuiApp:
                 f"{self.services._fr_plural(len(members), members[0]['kind'])} · ~{toks} tokens/session"
             )
             print("  " + printable(", ".join(nm[len(stem) :].lstrip("-_") or nm for nm in names)))
+            print(f"  {self.services._scope_of(members[0])} · {self._home(members[0]['root'])}")
+            if self._explained(ReviewMover.link_refusal(Path(m["path"]) for m in members), SKIPPED_ACTIONS):
+                continue
             ans = (
                 "p"
                 if self.full_yes
@@ -500,21 +506,31 @@ class TuiApp:
                 last_kind = kind
             gain = f"~{proposal['gain']} tokens/session" if proposal["gain"] else "per-use"
             print(f"[{number}/{len(self.props)}] {printable(self.services.proposal_fr(proposal))} ({gain})")
-            if self._already_moved(proposal):
-                print("  Un choix précédent de cette revue a déjà déplacé ces fichiers : rien à faire.")
-                self._count(SKIPPED_PROPOSALS)
+            why = self._moved_before(proposal) or self.services.known_refusal(proposal, self.policy)
+            if self._explained(why, SKIPPED_PROPOSALS):
                 continue
             answer = self._proposal_answer(kind, accept_kind, skip_kind)
             if answer.lower() == "q":
                 break
             self._proposal_action(proposal, answer)
 
+    def _explained(self, why: str | None, count: str) -> bool:
+        """Say why an action is not offered, and count it. False when nothing stands in its way."""
+        if why:
+            print(f"  Rien à faire ici : {printable(why)}")
+            self._count(count)
+        return bool(why)
+
     @staticmethod
-    def _already_moved(proposal: dict) -> bool:
+    def _moved_before(proposal: dict) -> str | None:
         if proposal["kind"] == "design-skeleton":  # its file does not exist yet
-            return False
+            return None
         items = proposal.get("dirs") or proposal.get("files") or [proposal["path"]]
-        return not all(os.path.lexists(item) for item in items)
+        there = sum(os.path.lexists(item) for item in items)
+        if there == len(items):
+            return None
+        left = f" ; il en reste {there}, relance la revue pour eux" if there else ""
+        return f"un choix précédent de cette revue a déjà déplacé des fichiers{left}."
 
     def _proposal_answer(self, kind: str, accept: set[str], skip: set[str]) -> str:
         if self.full_yes:

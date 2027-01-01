@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 from prism_ai_lint.restore_log import RestoreLog
@@ -31,6 +32,14 @@ class ReviewChange:
     def nearest_folder(path: Path) -> Path:
         """What exists already on the way to path: a folder, or something that stands in the way of one."""
         return next(folder for folder in path.absolute().parents if os.path.lexists(folder))
+
+    @staticmethod
+    def check_names(path: Path, nearest: Path) -> None:
+        """Raise OSError when a name on the way from the folder nearest to path is not possible there, too long for
+        instance: os.path.lexists only says that there is no such file."""
+        for name in path.absolute().relative_to(nearest).parts:
+            with suppress(FileNotFoundError):
+                (nearest / name).lstat()
 
     @staticmethod
     def check_folder(folder: Path) -> None:

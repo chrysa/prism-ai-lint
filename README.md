@@ -240,7 +240,7 @@ Every edit checked by `prism-ai-lint --guard` (PreToolUse hook); loosening block
 
 ## Customization
 
-Copy `prism-ai-lint.example.toml` to `.prism-ai-lint.toml` and keep only what you change.
+Copy `prism-ai-lint.example.toml` to `.prism-ai-lint.toml` and keep only what you change. The file of a repository counts for that repository only; for your own files, pass `--policy FILE` ([docs/user/configuration.md](docs/user/configuration.md)).
 
 **Main knobs**: `permissions.require_rtk`, `permissions.rule_style` (keep/space/colon), `skills.gate_side_effects`, `instructions.claude_md_import`, `scaffold.*`.
 

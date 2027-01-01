@@ -47,6 +47,19 @@ class ReviewMover(ReviewChange):
                     kind = "link into what moves" if to.is_absolute() else "relative link"
                     raise OSError(f"{link} is a {kind}: it would lead nowhere; replace it by what it points to first")
 
+    @classmethod
+    def link_refusal(cls, items: Iterable[Path]) -> str | None:
+        try:
+            cls.check_links(items)
+        except OSError as error:
+            return str(error)
+        return None
+
+    def check(self, moves: Mapping[Path, Path]) -> None:
+        """Raise OSError when one of the moves can not be made inside the scanned folders."""
+        self.ensure(*moves.values())
+        self._check_all(moves)
+
     def move(self, moves: Mapping[Path, Path]) -> None:
         """Move each source to its destination, inside the scanned folders."""
         self.ensure(*moves.values())
@@ -69,10 +82,13 @@ class ReviewMover(ReviewChange):
                     break
                 folder = folder.parent
 
-    def _run(self, moves: Mapping[Path, Path]) -> None:
+    def _check_all(self, moves: Mapping[Path, Path]) -> None:
         moving = [self.place(source) for source in moves]
         for source, destination in moves.items():
             self._check(source, destination, moving)
+
+    def _run(self, moves: Mapping[Path, Path]) -> None:
+        self._check_all(moves)
         for source, destination in moves.items():
             before, now = self.place(source), self.place(destination)
             self.restore.put_back(now, before, self.missing_folders(now))
@@ -90,6 +106,7 @@ class ReviewMover(ReviewChange):
                 raise OSError(f"{place} is inside {holder}, which moves as well")
         nearest = self.nearest_folder(destination)
         self.check_folder(nearest)
+        self.check_names(destination, nearest)
         self._check_leaves(source, nearest)
 
     def _check_leaves(self, source: Path, nearest: Path) -> None:

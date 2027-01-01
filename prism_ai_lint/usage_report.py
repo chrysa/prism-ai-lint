@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from prism_ai_lint._runtime import _loc
+from prism_ai_lint.report import printable
 
 
 class UsageReport:
@@ -17,6 +18,7 @@ class UsageReport:
 
     def render(self, data: dict, project: str) -> str:
         if not data["sessions"]:
+            project = printable(project)
             return _loc(
                 f"USAGE — aucune session Claude Code trouvée pour {project}",
                 f"USAGE — no Claude Code session found for {project}",
@@ -57,7 +59,7 @@ class UsageReport:
                 "Local measurements (Claude Code transcripts); nothing is sent. Levers: prism-ai-lint --details.",
             )
         )
-        return "\n".join(lines)
+        return "\n".join(printable(line) for line in lines)
 
     @staticmethod
     def _section(title: str, rows: list[str]) -> list[str]:

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from prism_ai_lint import _runtime
-from prism_ai_lint.report import Report, printable
+from prism_ai_lint.report import Report, printable, printable_lines
 
 
 def test_regular_file_is_read(tmp_path):
@@ -36,7 +36,7 @@ def test_oversized_file_is_skipped(tmp_path, monkeypatch):
 
 def test_printable_replaces_escapes_and_keeps_text_layout():
     assert printable("a\x1b[31mred\x1b[0m\x07b") == "a?[31mred?[0m?b"
-    assert printable("two\nlines\tand tab") == "two\nlines\tand tab"
+    assert printable_lines("two\nlines\tand tab") == "two\nlines\tand tab"
     assert printable("accents é and 日本") == "accents é and 日本"
 
 

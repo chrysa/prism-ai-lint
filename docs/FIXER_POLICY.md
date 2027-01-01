@@ -60,19 +60,26 @@ If a change *could* loosen, it is **reported as a finding and left for the human
 - Format hook, `check` / `review-changes` skills, read-only reviewer subagents.
 - `.mcp.json` for detected services (never with an inline secret — env refs only).
 - Security files ([../README.md](../README.md) → Generation): a portable `PreCompact`
-  hook when settings reference a missing one, and a secrets `.gitignore` block. Writes are
-  confined to the scanned repo or the user config dir — never an arbitrary absolute path.
+  hook when settings reference a missing one, and a secrets `.gitignore` block. The settings of a
+  repository create files in that repository only; those of the user, with `--user`, in the config dir.
 
 Every `--fix` write, move and chmod goes through the scope gate (D-051): a target that resolves, symlinks
-followed, outside the scanned repositories, the Claude Code config dir and the Codex home is refused. So is a path of
-a repository that a link leads out of that repository, into the config dir of the user or into another scanned one:
-a repository can ship such a link. The links in the user's own folders may lead to any scanned folder (dotfiles). A
-file that changed since the scan is left untouched. All of these are reported as `WRITE_FAILED`. The `-i` review and
-its proposals pass the same gate. An action of the review is checked as a whole before its first change (D-058): it
-never replaces an existing item, and never rewrites a settings file that it cannot read as a JSON object.
+followed, outside the scanned repositories, the Claude Code config dir and the Codex home is refused. The two folders of
+the user count with `--user` or `-i` only. A repair made for one repository lands in that repository, whatever its
+settings, its marketplace or its git config name. The links on the way to a target are followed one by one: a link that
+lies in a repository, scanned or cloned into the config dir, must not lead out of it. The links in the user's own folders
+may lead to any scanned folder (dotfiles). Nothing is written through a link to another kind of file (a `SKILL.md` that
+leads to `settings.json`), and the text behind a linked `skill.md` is not copied. A file that changed since the scan is
+left untouched. A refused target is reported as `WRITE_FAILED`. The `-i` review and its proposals pass the same gate. An
+action of the review is checked as a whole before its first change (D-058): it never replaces an existing item, and never
+rewrites a settings file that it cannot read as a JSON object.
 
-The policy file of a scanned repository decides about that repository only. For the files of the user, the review
-uses the policy given with `--policy`, or the one of a scanned home or config folder, else the built-in defaults.
+The policy file of a scanned repository decides about that repository only: its rules, thresholds and declared names,
+for the scan, `--fix`, `--generate` and `-i`. For the files of the user, and for what no single repository decides, the
+policy given with `--policy` counts, or the one of a scanned home or config folder, else the built-in defaults. Several
+policies only add up where each can only protect more: critical files, patterns hidden from the issue report, and turning
+that report off. A policy file that cannot be read is reported (`POLICY_INVALID`) and replaced by the built-in defaults;
+an unreadable `--policy` file stops the run with exit code 2, and the guard blocks.
 
 Generation is proposal-only until `--fix` / `-i` applies it; existing files are never
 overwritten (`gen_new_file` skips if the target exists).

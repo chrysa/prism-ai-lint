@@ -11,6 +11,7 @@ from prism_ai_lint.agent_contract import AgentContract
 from prism_ai_lint.agents_adapter import AgentsAdapter
 from prism_ai_lint.claude_adapter import ClaudeAdapter
 from prism_ai_lint.codex_adapter import CodexAdapter
+from prism_ai_lint.report import printable, printable_lines
 
 ADAPTERS = {a.name: a for a in (ClaudeAdapter(), CodexAdapter(), AgentsAdapter())}
 
@@ -222,8 +223,8 @@ class AgentConverter:
     def render_text(self, plans: list[dict]) -> str:
         lines = ["AGENT CONVERSION PREVIEW (read-only)"]
         for plan in plans:
-            lines += [f"\n{plan['repository']}: {plan['source']} -> {plan['target']}", plan["scope"]]
+            lines += [f"\n{printable(plan['repository'])}: {plan['source']} -> {plan['target']}", plan["scope"]]
             for d in plan["diagnostics"]:
-                lines.append(f"  {d['code']} [{d['path']}]: {d['message']}")
-            lines += ["Human validation required; no files were written.", plan["output"]["diff"]]
+                lines.append(printable(f"  {d['code']} [{d['path']}]: {d['message']}"))
+            lines += ["Human validation required; no files were written.", printable_lines(plan["output"]["diff"])]
         return "\n".join(lines)

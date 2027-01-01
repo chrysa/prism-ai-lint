@@ -70,7 +70,7 @@ def test_the_policy_in_the_folder_of_the_user_does(review):
     box = review({"README.md": "x\n"})
     (box.cfg / POLICY).write_text('[restructure]\nmarketplace_name = "team-tools"\n')
     box.module.load_policy(None, [box.cfg])
-    assert box.module.state.own_policy["restructure"]["marketplace_name"] == "team-tools"
+    assert box.module.state.policies.user["restructure"]["marketplace_name"] == "team-tools"
 
 
 def test_the_memory_of_the_user_is_offered_with_user_only(review):
@@ -84,7 +84,7 @@ def test_a_repository_does_not_name_the_marketplace(review):
     """Red on base: its items went under a name whose plugin the user had enabled."""
     box = review(skills("formatter") | {POLICY: '[restructure]\nmarketplace_name = "acme-tools"\n'})
     (box.cfg / "settings.json").write_text('{"enabledPlugins": {"formatter-skills@acme-tools": true}}\n')
-    assert "formatter-skills@personal" in box.apply(*box.proposals("skill-family"))
+    assert "formatter-skills-2@personal" in box.apply(*box.proposals("skill-family"))  # no name of an enabled one
     assert list(json.loads((box.cfg / "settings.json").read_text())["extraKnownMarketplaces"]) == ["personal"]
 
 

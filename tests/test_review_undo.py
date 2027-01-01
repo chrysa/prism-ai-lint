@@ -212,6 +212,73 @@ def test_a_session_that_was_undone_can_be_undone_again(review):
     assert sorted(box.trash.glob("undone-*")) == kept
 
 
+# ---- the steps of an undo know each other
+
+
+def test_a_second_undo_keeps_what_the_first_one_gave_back(review):
+    """Red on 0d976b4: it took the original skill for the one that the review had made in its place."""
+    original = {".claude/skills/release/SKILL.md": item("release"), ".claude/skills/release/notes.md": "N\n"}
+    box = review(original | {"CLAUDE.md": procedure("Release")})
+    before = box.tree()
+    box.remove(box.claude / "skills" / "release")
+    box.apply(*box.proposals("procedure-to-skill"))
+    assert [box.undo(), box.undo()] == [0, 0]
+    assert box.tree() == before
+
+
+@LOCKS
+def test_an_undo_goes_on_once_what_stopped_it_is_repaired(review):
+    """Red on 0d976b4: the run after the repair removed the original skill."""
+    box = review({".claude/skills/release/SKILL.md": item("release"), "CLAUDE.md": procedure("Release")})
+    before = box.tree()
+    box.remove(box.claude / "skills" / "release")
+    box.apply(*box.proposals("procedure-to-skill"))
+    box.repo.joinpath("CLAUDE.md").chmod(0o444)
+    assert box.undo() == 1
+    box.repo.joinpath("CLAUDE.md").chmod(0o644)
+    assert box.undo() == 0
+    assert box.tree() == before
+
+
+def test_a_skill_stays_while_the_text_that_it_took_over_is_not_back(review, capfd):
+    """Red on 0d976b4: the instruction file named a skill that the undo had removed."""
+    box = review({"CLAUDE.md": procedure("Release")})
+    box.apply(*box.proposals("procedure-to-skill"))
+    box.repo.joinpath("CLAUDE.md").rename(box.repo / "AGENTS.md")
+    box.repo.joinpath("CLAUDE.md").symlink_to("AGENTS.md")
+    assert box.undo() == 1
+    skill = box.claude / "skills" / "release" / "SKILL.md"
+    assert "GUIDE step 5" in skill.read_text()
+    assert f"left alone: {skill}" in capfd.readouterr().err
+
+
+def test_undo_of_an_older_change_does_not_go_into_a_new_item(review):
+    """Red on 0d976b4: the skill that the user wrote since was replaced by the text of the removed one."""
+    box = review(skills("kit"))
+    skill = box.claude / "skills" / "kit-1" / "SKILL.md"
+    box.module._apply_proposal_edits({skill: (skill.read_text(), item("kit-1", "Shorter"))}, box.restore)
+    box.remove(skill.parent)
+    skill.parent.mkdir()
+    skill.write_text("MINE\n")
+    assert box.undo() == 1
+    assert skill.read_text() == "MINE\n"
+    assert not list(box.trash.glob("undone-*"))
+
+
+@LOCKS
+def test_undo_says_when_a_new_file_could_not_be_removed(review):
+    """Red on 0d976b4: the exit code was 0."""
+    box = review({"CLAUDE.md": procedure("Release")})
+    box.apply(*box.proposals("procedure-to-skill"))
+    folder = box.claude / "skills" / "release"
+    folder.chmod(0o555)
+    assert box.undo() == 1
+    folder.chmod(0o755)
+    assert (folder / "SKILL.md").is_file()
+    assert box.undo() == 0
+    assert not folder.exists()
+
+
 # ---- a move that stops
 
 
@@ -249,7 +316,7 @@ def test_a_folder_that_can_not_be_emptied_does_not_go_to_another_disk(review):
                 box.module._trash(box.claude / "skills" / "kit-1", Path(other_disk) / "trash", box.restore)
             assert os.listdir(other_disk) == []
         assert box.tree() == before
-        assert box.restore == []
+        assert not box.restore
     finally:
         locked.chmod(0o755)
 
@@ -308,3 +375,27 @@ def test_restore_says_when_a_part_failed(review):
     assert box.module.restore_trash(str(box.trash)) == 1
     assert (box.claude / "skills" / "kit-1" / "SKILL.md").is_file()
     assert list(box.outside.iterdir()) == []
+
+
+def test_the_script_has_nothing_left_to_do_after_restore(review):
+    """Red on 0d976b4: an empty folder stayed in the trash, and the script took it for the item."""
+    box = review(skills("kit"))
+    (box.claude / "skills" / "kit-1" / "assets").mkdir()
+    before = box.tree()
+    box.remove(box.claude / "skills" / "kit-1")
+    assert box.module.restore_trash(str(box.trash)) == 0
+    assert box.tree() == before
+    assert box.undo() == 0
+    assert box.tree() == before
+
+
+def test_restore_says_when_a_place_holds_something_else(review, capsys):
+    """Red on 0d976b4: the exit code was 0, as for an item that is back."""
+    box = review(skills("kit"))
+    box.remove(box.claude / "skills" / "kit-1")
+    (box.claude / "skills" / "kit-1").mkdir()
+    (box.claude / "skills" / "kit-1" / "SKILL.md").write_text("MINE\n")
+    assert box.module.restore_trash(str(box.trash)) == 1
+    assert (box.claude / "skills" / "kit-1" / "SKILL.md").read_text() == "MINE\n"
+    assert len(list(box.trash.rglob("SKILL.md"))) == 1
+    assert "1 échec" in capsys.readouterr().out

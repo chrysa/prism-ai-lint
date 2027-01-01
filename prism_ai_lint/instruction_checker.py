@@ -147,7 +147,7 @@ class InstructionChecker:
         agents = next((p for p in (repo / "AGENTS.md", repo / ".claude/AGENTS.md") if p.exists()), None)
         claude = next((p for p in (repo / "CLAUDE.md", repo / ".claude/CLAUDE.md") if p.exists()), None)
         local = repo / "CLAUDE.local.md"
-        doctrine = (repo / policy["instructions"]["doctrine_dir"]).is_dir()
+        doctrine = os.path.isdir(repo / policy["instructions"]["doctrine_dir"])
         marker = policy["instructions"]["generated_marker"]
         if local.exists() and (repo / ".git").exists():
             if is_tracked(repo, "CLAUDE.local.md"):
@@ -214,7 +214,7 @@ class InstructionChecker:
 
     def check_rendered(self, repo: Path, policy: dict, rep: Report) -> None:
         pol = policy["instructions"]
-        if not (repo / pol["doctrine_dir"]).is_dir():
+        if not os.path.isdir(repo / pol["doctrine_dir"]):
             return
         for rel in pol["rendered_files"]:
             f = repo / rel
