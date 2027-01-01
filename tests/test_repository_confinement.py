@@ -275,9 +275,10 @@ def test_fix_without_the_user_scope_can_not_write_into_the_folders_of_the_user(l
 def test_a_file_with_a_second_name_outside_is_left_alone(linter_module, sec_box):
     """Red on 6b04fe6: a hard link is no link to follow, and the repair changed the file under both names."""
     repo = sec_box.make_repo({"README.md": "x\n"})
-    text = put(sec_box.outside / "mine.md", "# Mine\n\nCo-" + "Authored-By: Claude <noreply@anthropic.com>\n")
+    text = put(sec_box.outside / "mine.json", LOOSE_HOOKS)
     script = put(sec_box.outside / "mine.sh", "#!/bin/sh\n", 0o600)
-    os.link(text, repo / "CLAUDE.md")
+    (repo / ".claude").mkdir(exist_ok=True)
+    os.link(text, repo / ".claude" / "settings.json")
     os.link(script, repo / "x.sh")
     before = text.read_bytes()
     done = sec_box.run(str(repo), "--fix", "--details", "--no-cli")
