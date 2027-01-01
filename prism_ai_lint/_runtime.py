@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from prism_ai_lint.report import Report
+    from prism_ai_lint.scan_policies import ScanPolicies
 
 
 @dataclass
@@ -38,7 +39,7 @@ class RunState:
     generate: bool = False  # --generate: also propose a design contract outline (applied only after a review)
     critical_extra: tuple[str, ...] = ()  # [critical] extra_files: repo-relative paths that need validation
     write_roots: tuple[Path, ...] | None = None  # set by main(): the only folders -i may write into (D-051)
-    own_policy: dict | None = None  # set by load_policy: the policy without what a scanned repository chose (D-058)
+    policies: ScanPolicies | None = None  # set by load_policy: who decides about what (D-058)
 
 
 state = RunState()

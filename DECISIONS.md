@@ -21,9 +21,9 @@ lead out of it, for `--fix` as for `-i` (`WriteScope`): the config dir of the us
 `.claude` had it rewritten. The links on a path are followed one by one, because the user can link, or clone, a repository
 that ships the next link. `Report.repairs_of` notes the repository of each repair and the gate keeps it there, so a
 marketplace source, a hook command or `core.hooksPath` that names another folder gets a finding, not a write. Its policy
-file counts for that repository only; the review reads the thresholds, models and
-marketplace name for the files of the user from `--policy`, from a scanned home or config folder, else from the built-in
-defaults (`policy_for`). **Cost:** a link from one scanned repository into another one is refused too. **Reverse when:**
+file counts for that repository only (`ScanPolicies`): the first file found used to decide for the whole scan, so one
+repository could give another one an `allow` rule, or a baseline without `deny` rules. The files of the user, and what no
+single repository decides, follow `--policy`, a scanned home or config folder, else the built-in defaults. **Cost:** a link from one scanned repository into another one is refused too. **Reverse when:**
 never for the checks; the marketplace part can go once Claude Code offers its own way to park skills and agents.
 
 ## D-057 · A grant that Claude Code ignores is reported, never made to work

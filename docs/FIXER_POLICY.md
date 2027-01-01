@@ -74,8 +74,12 @@ left untouched. A refused target is reported as `WRITE_FAILED`. The `-i` review 
 action of the review is checked as a whole before its first change (D-058): it never replaces an existing item, and never
 rewrites a settings file that it cannot read as a JSON object.
 
-The policy file of a scanned repository decides about that repository only. For the files of the user, the review
-uses the policy given with `--policy`, or the one of a scanned home or config folder, else the built-in defaults.
+The policy file of a scanned repository decides about that repository only: its rules, thresholds and declared names,
+for the scan, `--fix`, `--generate` and `-i`. For the files of the user, and for what no single repository decides, the
+policy given with `--policy` counts, or the one of a scanned home or config folder, else the built-in defaults. Several
+policies only add up where each can only protect more: critical files, patterns hidden from the issue report, and turning
+that report off. A policy file that cannot be read is reported (`POLICY_INVALID`) and replaced by the built-in defaults;
+an unreadable `--policy` file stops the run with exit code 2, and the guard blocks.
 
 Generation is proposal-only until `--fix` / `-i` applies it; existing files are never
 overwritten (`gen_new_file` skips if the target exists).

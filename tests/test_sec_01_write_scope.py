@@ -79,7 +79,7 @@ def user_files(sec_box):
 
 @pytest.mark.parametrize("name", ["", "settings.json", "skills", "skills/notes", "skills/notes/SKILL.md", "agents"])
 def test_fix_does_not_reach_the_user_folder_through_a_link_of_the_repository(sec_box, user_files, name):
-    """Red on base: the config folder is a write root as well, so any repository could have it changed."""
+    """Red on base: the config folder was a write root even without --user, so any repository could have it changed."""
     repo = sec_box.make_repo({"README.md": "x\n", "pyproject.toml": "[project]\nname='x'\n"})
     link = repo / ".claude" / name if name else repo / ".claude"
     link.parent.mkdir(parents=True, exist_ok=True)
@@ -90,7 +90,7 @@ def test_fix_does_not_reach_the_user_folder_through_a_link_of_the_repository(sec
 
     assert sec_box.snapshot(user_files) == before
     refused = [f["message"] for f in _codes(proc) if f["code"] == "WRITE_FAILED"]
-    assert refused and all("outside its own repository" in message for message in refused)
+    assert refused and all("outside the scanned folders" in message for message in refused)  # with --user: a root
 
 
 @pytest.mark.parametrize("setup", ["config folder", "home", "dotfiles"])

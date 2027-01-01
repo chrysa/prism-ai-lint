@@ -55,7 +55,8 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Iterator
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -175,6 +176,7 @@ from prism_ai_lint.permission_rule import PermissionRule
 from prism_ai_lint.permission_rules_checker import PermissionRulesChecker
 from prism_ai_lint.plugin_registry import PluginRegistry
 from prism_ai_lint.plugin_trust import PluginTrust
+from prism_ai_lint.policy_file import PolicyFile
 from prism_ai_lint.portfolio_checker import PortfolioChecker
 from prism_ai_lint.project_profile import ProjectProfiler
 from prism_ai_lint.reference_freshness import ReferenceFreshness
@@ -182,6 +184,7 @@ from prism_ai_lint.report import Report, configure_report_context, printable
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
 from prism_ai_lint.review_mover import ReviewMover
 from prism_ai_lint.review_writer import ReviewWriter
+from prism_ai_lint.scan_policies import ScanPolicies
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
 from prism_ai_lint.skill_agent_checker import SKILL_GRANTS, SkillAgentChecker
@@ -1010,80 +1013,16 @@ def progress(done: int, total: int, label: str = "", phase: str = "scan") -> Non
 # --------------------------------------------------------------------------- #
 
 
-def deep_merge(base: dict, override: dict) -> dict:
-    out = copy.deepcopy(base)
-    for k, v in override.items():
-        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
-    return out
-
-
-def _typed_policy(default: dict, override: dict, prefix: str) -> dict:
-    """The override without the values whose type differs from the default's: the file belongs to the scanned
-    project, and a table replaced by a string would stop the scan. Unknown keys are kept."""
-    out = {}
-    for key, value in override.items():
-        base = default.get(key)
-        if isinstance(base, dict) and isinstance(value, dict):
-            out[key] = _typed_policy(base, value, f"{prefix}{key}.")
-        elif base is None or type(value) is type(base) or (type(base) is float and type(value) is int):
-            out[key] = value
-        else:
-            print(
-                f"warning: policy key {printable(prefix + key)!r} ignored: expected {type(base).__name__}",
-                file=sys.stderr,
-            )
-    return out
-
-
 def load_policy(path: Path | None, repos: list[Path]) -> dict:
-    # Prefer .prism-ai-lint.toml; accept the former .ai-lint.toml / .claude-lint.toml / .agent-lint.toml names too.
-    candidates = (
-        [path]
-        if path
-        else [
-            r / n
-            for r in repos
-            for n in (".prism-ai-lint.toml", ".ai-lint.toml", ".claude-lint.toml", ".agent-lint.toml")
-        ]
-    )
-    policy, source = copy.deepcopy(DEFAULT_POLICY), "built-in defaults"
-    own = policy
-    for c in candidates:
-        if c and c.is_file():
-            if c.name != ".prism-ai-lint.toml" and not path:
-                print(f"warning: {c} is a former policy name; rename it to .prism-ai-lint.toml", file=sys.stderr)
-            with c.open("rb") as fh:
-                policy = deep_merge(policy, _typed_policy(DEFAULT_POLICY, tomllib.load(fh), ""))
-            if path or c.parent.resolve() in (Path.home().resolve(), config_dir().resolve()):
-                own = policy  # the user wrote this one; any other comes with a scanned repository
-            source = str(c)
-            break
-    state.own_policy = own
-    ref = policy.get("reference", {})
-    KNOWN_SETTINGS_KEYS.update(ref.get("extra_settings_keys", []))
-    KNOWN_HOOK_EVENTS.update(ref.get("extra_hook_events", []))
-    KNOWN_TOOLS.update(ref.get("extra_tools", []))
-    SKILL_FIELDS.update(ref.get("extra_skill_fields", []))
-    AGENT_FIELDS.update(ref.get("extra_agent_fields", []))
-    log(
-        1,
-        f"policy: {source}" + (f" (reference data checked {ref['docs_checked']})" if ref.get("docs_checked") else ""),
-    )
-    log(3, "resolved policy: " + json.dumps(policy, ensure_ascii=False))
-    extra: list[str] = []
-    for entry in policy["critical"]["extra_files"]:
-        rel = Path(str(entry))
-        if isinstance(entry, str) and entry and not rel.is_absolute() and ".." not in rel.parts:
-            extra.append(rel.as_posix())
-        else:
-            print(f"warning: [critical] extra_files: ignored {entry!r} (repo-relative path expected)", file=sys.stderr)
-    state.critical_extra = tuple(extra)
-    return policy
+    """Load the policies of this run; the one returned is for what no single repository decides."""
+    state.policies = ScanPolicies(DEFAULT_POLICY, path, repos)
+    state.critical_extra = state.policies.critical_files()
+    return state.policies.of_run()
 
 
 def policy_for(path: Path, policy: dict) -> dict:
-    """The policy that decides about path: a scanned repository does not decide about the files of the user."""
-    return (state.own_policy or policy) if path.is_relative_to(config_dir()) else policy
+    """The policy that decides about path, or policy when no run has loaded any."""
+    return state.policies.of(path, policy) if state.policies else policy
 
 
 configure_report_context(
@@ -3472,6 +3411,10 @@ HINTS.update(
             "Each config item type has an expected scope (policy.scopes); an out-of-scope item is likely misplaced.",
             DOCS + "settings-reference",
         ),
+        "POLICY_INVALID": (
+            "The policy file of this repository can not be read, so its choices do not apply: repair or remove it.",
+            "",
+        ),
     }
 )
 
@@ -4247,7 +4190,7 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                 )
 
     if state.generate:
-        props += [p for r in repos if (p := DESIGN_CONTRACTS.proposal(r, policy))]
+        props += [p for r in repos if (p := DESIGN_CONTRACTS.proposal(r, policy_for(r, policy)))]
 
     def _applicable(p: dict) -> bool:
         # Drop proposals whose targets can't be written (symlinked / synced stores),
@@ -4270,7 +4213,7 @@ def _to_plugin(
     Returns the names of the plugin and of its marketplace."""
     if slugify(name) == UNNAMED:
         raise OSError(f"{items[0].parent}: no Latin letter or digit to name a plugin with; rename the folder first")
-    marketplace = LocalMarketplace(state.own_policy or policy)
+    marketplace = LocalMarketplace(policy_for(config_dir(), policy))
     plugin = marketplace.free_plugin(slugify(name))
     registration = marketplace.registration(plugin, desc)
     writer, mover = ReviewWriter(ensure_in_scope, restore), ReviewMover(ensure_in_scope, restore)
@@ -4667,6 +4610,7 @@ BRIEF_FR = {
         "déplacer vers settings.local.json (git-ignored)",
     ),
     "SCOPE_MISMATCH": ("scopes", "élément hors du scope attendu", "déplacer vers le scope autorisé par la policy"),
+    "POLICY_INVALID": ("broken", "fichier de politique illisible", "réparer .prism-ai-lint.toml"),
     "DUP_EXACT": ("dups", "copies identiques chargées ensemble", "-i : choisir celle à garder"),
     "DUP_NAME": ("dups", "même nom chargé deux fois (un seul sert)", "-i : choisir celle à garder"),
     "DUP_SIMILAR": (
@@ -4870,6 +4814,7 @@ BRIEF_EN = {
         "move it to settings.local.json (git-ignored)",
     ),
     "SCOPE_MISMATCH": ("scopes", "item outside its expected scope", "move it to a scope the policy allows"),
+    "POLICY_INVALID": ("broken", "unreadable policy file", "repair .prism-ai-lint.toml"),
     "DUP_EXACT": ("dups", "identical copies loaded together", "-i: pick the one to keep"),
     "DUP_NAME": ("dups", "same name loaded twice (only one runs)", "-i: pick the one to keep"),
     "DUP_SIMILAR": (
@@ -5807,51 +5752,68 @@ def discover_repos(root: Path, max_depth: int = 3) -> list[Path]:
     return [root]
 
 
+def _lint_user_scope(policy: dict, rep: Report, repos: list[Path]) -> str | None:
+    settings = config_dir() / "settings.json"
+    with ScanPolicies.names_of(policy):
+        text = lint_user(policy, rep, repos)
+        run_plugin_checks("user", config_dir(), policy, rep)
+    _HOOK_CONTEXT.check_user(settings, rep)
+    _SUBAGENT_MODELS.check_dir(config_dir(), SubagentModelChecker.session_model([settings]), rep)
+    _APE_HOOK.check_user(config_dir(), rep)
+    return text
+
+
+@contextmanager
+def _scan_of(repo: Path, policy: dict, rep: Report) -> Iterator[dict]:
+    """The policy that decides about repo. The names it declares and the repairs made meanwhile stay with repo."""
+    own = policy_for(repo, policy)
+    with rep.repairs_of(repo), ScanPolicies.names_of(own):
+        yield own
+
+
 def run_lint(repos: list[Path], policy: dict, args: argparse.Namespace, history: bool, phase: str = "scan") -> Report:
     SKIPPED_READS.clear()
     log(1, f"{phase}: starting across {len(repos)} repositories")
     rep = Report()
-    user_text = lint_user(policy, rep, repos) if (args.user or args.user_only) else None
+    user_scope = bool(args.user or args.user_only)
+    mine = policy_for(config_dir(), policy)  # a repository decides nothing about the files of the user (D-058)
+    for file, problem in state.policies.problems.items() if state.policies else ():
+        rep.add("error", "POLICY_INVALID", file, problem)
+    user_text = _lint_user_scope(mine, rep, repos) if user_scope else None
     _PLUGIN_REGISTRY.report_trust(rep)
     ReferenceFreshness.check(policy, rep)
-    if args.user or args.user_only:
-        run_plugin_checks("user", config_dir(), policy, rep)
-        _HOOK_CONTEXT.check_user(config_dir() / "settings.json", rep)
-        _SUBAGENT_MODELS.check_dir(
-            config_dir(), SubagentModelChecker.session_model([config_dir() / "settings.json"]), rep
-        )
-        _APE_HOOK.check_user(config_dir(), rep)
-    check_rtk(policy, rep, repos, bool(args.user or args.user_only))
-    check_llmtrim(rep, repos, bool(args.user or args.user_only))
-    markers = tuple(policy["profile"]["standards_markers"])
-    rep.project_profiles = [ProjectProfiler(r, markers).detect_profile() for r in repos]
+    check_rtk(mine if user_scope else policy, rep, repos, user_scope)
+    check_llmtrim(rep, repos, user_scope)
+    markers = {r: tuple(policy_for(r, policy)["profile"]["standards_markers"]) for r in repos}
+    rep.project_profiles = [ProjectProfiler(r, markers[r]).detect_profile() for r in repos]
     rep.desktop_compatibility = [DesktopChecker(r).check(rep) for r in repos]
-    rep.budget = token_budget(repos[0] if repos else None, bool(args.user or args.user_only), policy, rep)
-    user_roots, project_roots = item_folders(repos, bool(args.user or args.user_only))
+    first = repos[0] if repos else None
+    rep.budget = token_budget(first, user_scope, policy_for(first, policy) if first else mine, rep)
+    user_roots, project_roots = item_folders(repos, user_scope)
     DuplicateFinder.check(user_roots, project_roots, rep)
     rep.proposals = compute_proposals(user_roots + project_roots, repos, policy)
     for r in repos:
-        with rep.repairs_of(r):
-            check_token_levers(r, policy, rep)
+        with _scan_of(r, policy, rep) as own:
+            check_token_levers(r, own, rep)
             _CLAUDE_FILES.check_repo(r, rep)
             _APE_HOOK.check_repo(r, rep)
             _OTHER_TOOLS.check_repo(r, rep)
             _SURFACES.check_repo(r, rep)
-            check_scopes(r, policy, rep)
+            check_scopes(r, own, rep)
     if getattr(args, "generate", False):
-        if args.user or args.user_only:
-            generate_user(policy, rep)
+        if user_scope:
+            generate_user(mine, rep)
         for r in repos:
             if (r / ".git").exists():
-                with rep.repairs_of(r):
-                    generate_project(r, policy, rep)
+                with _scan_of(r, policy, rep) as own:
+                    generate_project(r, own, rep)
             else:
                 log(1, f"{r}: not a git repository, nothing generated")
     for n, r in enumerate(repos, 1):
         progress(n - 1, len(repos), r.name, phase)
         t0, before = time.perf_counter(), len(rep.findings)
-        with rep.repairs_of(r):
-            lint_repo(r, policy, rep, history, user_text)
+        with _scan_of(r, policy, rep) as own:
+            lint_repo(r, own, rep, history, user_text)
         log(1, f"{r}: {len(rep.findings) - before} finding(s) in {time.perf_counter() - t0:.2f}s")
     check_portfolio(repos, policy, rep)
     progress(len(repos), len(repos), "done", phase)
@@ -6413,9 +6375,11 @@ def run_guard() -> int:
 
 def session_settings(policy: dict) -> dict:
     exe, script = sys.executable, str(Path(__file__).resolve())
-    perms = policy["permissions"]
-    deny = [f"Bash({p} *)" for p in perms["external_action_prefixes"]]
-    deny += [t for r in deny if (t := rtk_twin(r, perms["rtk_exempt"]))]
+    deny = []
+    for decided in (policy_for(config_dir(), policy), policy):  # a repository can only add deny rules
+        perms = decided["permissions"]
+        rules = [f"Bash({p} *)" for p in perms["external_action_prefixes"]]
+        deny += rules + [t for r in rules if (t := rtk_twin(r, perms["rtk_exempt"]))]
     deny += [
         "Bash(git commit *)",
         "Bash(rtk git commit *)",
@@ -6660,11 +6624,13 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
 
 def print_issue_report(rep: Report, repos: list[Path], policy: dict) -> None:
     """Print the anonymized issue body (local preview, never sent); env or policy can forbid it."""
-    if os.environ.get("PRISM_AI_LINT_REPORTING", "").lower() == "off" or policy["reporting"]["mode"] == "off":
+    reporting = [p["reporting"] for p in (policy, *(policy_for(repo, policy) for repo in repos))]
+    if os.environ.get("PRISM_AI_LINT_REPORTING", "").lower() == "off" or any(r["mode"] == "off" for r in reporting):
         print('\nissue reporting is disabled (PRISM_AI_LINT_REPORTING=off or [reporting] mode = "off")')
         return
     try:
-        anon = Anonymizer(redact, local_identity(repos), policy["reporting"]["extra_patterns"])
+        hidden = dedupe([pattern for r in reporting for pattern in r["extra_patterns"]])
+        anon = Anonymizer(redact, local_identity(repos), hidden)
     except re.error as e:
         print(f"\nissue report skipped (fail closed): invalid [reporting] extra_patterns: {e}")
         return
@@ -7002,6 +6968,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         state.force = True
     if args.allow_deletions and not args.full_yes:
         ap.error("--allow-deletions only applies with --full-yes or --force")
+    if args.policy is not None:
+        try:
+            PolicyFile(args.policy, DEFAULT_POLICY).values()
+        except ValueError as error:  # never the defaults instead of the policy that the user believes in
+            ap.error(f"--policy {args.policy}: {error}")
     if args.full_yes and args.format != "text":
         ap.error("--full-yes/--force requires --format text")
     if args.full_yes:
@@ -7058,6 +7029,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         # runs before every agent tool call, and exit 1 would let the call through.
         try:
             load_policy(None, [Path(os.getcwd())])
+            if state.policies and state.policies.problems:  # which files it protects is not known
+                raise ValueError("; ".join(f"{file}: {why}" for file, why in state.policies.problems.items()))
         except Exception as e:  # noqa: BLE001
             print(f"guard: internal error, blocking by default ({e})", file=sys.stderr)
             return 2
@@ -7099,8 +7072,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         print(dump_catalog(), end="")
         return 0 if yaml is not None else 2
     if args.dump_reference:
-        load_policy(args.policy, [Path.cwd()])
-        print(json.dumps(dump_reference(), indent=2))
+        with ScanPolicies.names_of(load_policy(args.policy, [Path.cwd()])):
+            print(json.dumps(dump_reference(), indent=2))
         return 0
     if args.session_settings:
         policy = load_policy(args.policy, [Path.cwd()])

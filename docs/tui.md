@@ -47,8 +47,8 @@ that stays goes through it, or it has support files that the kept copy lacks.
 The policy file of a scanned repository decides about that repository only. For your own
 files (skills and memory of the user scope, default model, marketplace name), the review
 uses `--policy FILE`, or the policy of a scanned home or config folder, else the built-in
-defaults. Procedures of your own memory (`~/.claude/CLAUDE.md`) are proposed with `--user`
-only.
+defaults. Procedures of your own memory (`~/.claude/CLAUDE.md`) are proposed with `--user`,
+or when your home or config folder is itself scanned.
 
 The final receipt lists performed actions, skips, refusals, failures and findings
 that still need manual work. Changes trigger the existing CLI rescan. If a
