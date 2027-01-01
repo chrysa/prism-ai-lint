@@ -29,7 +29,7 @@ python3 prism-ai-lint.py . --convert-from claude --convert-to codex \
   The undo is written first: when it cannot be written, neither is the target. A target that
   was edited since is kept next to the script as `undone-1`; one that became a link since is
   left alone (exit code 1).
-- A target that is a **link**, or that cannot be read as UTF-8, is refused (exit code 1): the
+- A target that is a **link**, has several hard links, or cannot be read as UTF-8, is refused (exit code 1): the
   write could leave the repository, and no backup would hold the previous content.
 - A **stale preview** is refused: if the target changed on disk since it was read,
   nothing is written — re-run to see the new diff first. The source is read again at that moment:

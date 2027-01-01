@@ -56,6 +56,14 @@ class AgentConverter:
             contract.warn("UNREADABLE_SOURCE", rel, "Cannot read UTF-8 instruction content.")
             return None
 
+    @classmethod
+    def _read_target(cls, root: Path, path: Path, contract: AgentContract) -> str | None:
+        """What the conversion would replace. Another name of the same file can lie anywhere, and would change too."""
+        content = cls._read(root, path, contract)
+        if content is not None and path.stat().st_nlink > 1:
+            contract.warn("UNSAFE_TARGET", path.name, "The target has several hard links; replace it by a copy first.")
+        return content
+
     @staticmethod
     def _inspect(contract: AgentContract, rel: str, content: str) -> None:
         if re.search(r"(?m)^---\s*$", content):
@@ -119,7 +127,7 @@ class AgentConverter:
                 "Codex override takes precedence over the proposed AGENTS.md; resolve manually.",
             )
         target_path = root / ADAPTERS[target].target
-        existing = self._read(root, target_path, contract)
+        existing = self._read_target(root, target_path, contract)
         if existing is not None and existing != output:
             contract.warn(
                 "TARGET_CONFLICT",
@@ -190,7 +198,7 @@ class AgentConverter:
             return {"applied": False, "reason": self._unresolved(contract.diagnostics)}
         output = contract.render()
         seen = AgentContract()
-        current = self._read(root, target_path, seen)
+        current = self._read_target(root, target_path, seen)
         if reason := self._target_refusal(seen=seen, current=current, output=output, preview=preview_existing):
             return {"applied": False, "reason": reason}
         try:

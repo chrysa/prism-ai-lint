@@ -257,3 +257,15 @@ def test_a_repository_given_through_a_link_is_converted_once(sec_box):
     assert (repo / "AGENTS.md").read_text() == "# P\n\n- rule one\n"
     again = sec_box.run(str(repo), *APPLY)
     assert again.returncode == 0 and "nothing to write" in again.stdout
+
+
+def test_a_target_with_a_second_name_outside_is_refused(sec_box):
+    """Red on 1e573e6: the file of the user changed under its other name."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n\n- rule\n"})
+    outside = sec_box.outside / "mine.md"
+    outside.write_text("MINE\n")
+    os.link(outside, repo / "AGENTS.md")
+    proc = sec_box.run(str(repo), *APPLY)
+    assert proc.returncode == 1
+    assert "several hard links" in proc.stdout
+    assert outside.read_text() == "MINE\n"
