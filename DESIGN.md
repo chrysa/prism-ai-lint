@@ -84,7 +84,8 @@ interactive review needs a TTY and refuses to start without one.
 
 ## 8. Accessibility
 
-Meaning never relies on colour alone; `NO_COLOR` disables colour in the interactive review;
+Meaning never relies on colour alone: the brief writes each level. `NO_COLOR` disables colour
+everywhere (`use_color` in [_runtime.py](prism_ai_lint/_runtime.py));
 French and English wording (`--lang`). Screen-reader use of the terminal output has not been
 tested.
 
@@ -96,13 +97,13 @@ None: no fonts, icons or images are shipped.
 
 - **Criteria:** the most severe finding is visible without scrolling in the brief; every finding
   has a code, a path and an action; `--format json` stays parseable and its fields stable; no
-  colour code appears when stdout is not a TTY.
+  colour code appears when stdout is not a TTY or when `NO_COLOR` is set.
 - **Evidence:** the test suite (`tests/`) covers the report shapes, JSON output and interactive
   flows; no manual terminal review was run for this contract.
 
 ## 11. Open choices, known gaps and maintenance
 
-- **Known gap:** the non-interactive report decides colour from `isatty()` only; `NO_COLOR` is not
-  consulted there. **[proposed]** honour it in both renderers.
+- **Known gap:** the interactive review mixes French and English; `--lang` only sets the language
+  of the report. **[proposed]** pass every text of `tui_app.py` through `_loc`.
 - **Maintenance:** any change to printed wording, grouping, exit codes or JSON fields updates this
   file and the matching tests.

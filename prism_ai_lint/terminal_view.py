@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 import sys
 from collections.abc import Callable
 
+from prism_ai_lint._runtime import use_color
+
 
 class Tty:
     def __init__(self, home_formatter: Callable[[str], str] | None = None) -> None:
-        on = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+        on = use_color(sys.stdout)
         c = lambda code: f"\033[{code}m" if on else ""
         self.b, self.dim, self.r, self.red, self.grn, self.yel, self.cyan = (
             c(1),

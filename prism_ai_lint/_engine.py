@@ -134,6 +134,7 @@ from prism_ai_lint._runtime import (
     log,
     read_text,
     state,
+    use_color,
 )
 from prism_ai_lint.agent_aligner import AgentAligner
 from prism_ai_lint.agent_contract import AgentContract
@@ -4976,8 +4977,10 @@ def render_brief(rep: Report, fixed: list[Finding], fix: bool, repos_count: int,
                 toks = sum(int(m.group(1)) for f in items if (m := re.search(r"~(\d+) tokens", f.message)))
                 what = f"{what} (~{toks} tokens)"
             level = max(items, key=lambda f: LEVELS.index(f.level) * -1).level
-            mark = {"error": f"{red}●{r0}", "warn": f"{yel}●{r0}", "info": f"{dim}○{r0}"}[level]
-            rows.append(f"  {mark} {n:>4} × {what}")
+            # The level is written: without colour, two dots looked the same.
+            name = {"error": _loc("ERREUR", "ERROR"), "warn": _loc("ALERTE", "WARN"), "info": "INFO"}[level]
+            tint = {"error": red, "warn": yel, "info": dim}[level]
+            rows.append(f"  {tint}{name:<6}{r0} {n:>4} × {what}")
             rows.append(f"         {dim}{_loc('où', 'where')} :{r0} {where}")
             rows.append(
                 f"         {dim}{_loc('que faire', 'what to do')} :{r0} {todo}"
@@ -7185,11 +7188,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             print(problem, file=sys.stderr)
             return 2
     if args.format == "text":
-        disc = render_discovery(sys.stdout.isatty())
+        disc = render_discovery(use_color(sys.stdout))
         if disc:
             print(disc + "\n")
     if args.format == "text" and not (args.details or args.all):
-        print(render_brief(rep, fixed, args.fix, len(repos), sys.stdout.isatty()))
+        print(render_brief(rep, fixed, args.fix, len(repos), use_color(sys.stdout)))
         if args.audit:
             print(_audit_text(rep))
         for bk in sorted(set(backups)):
@@ -7257,7 +7260,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             )
         )
     else:
-        print(render_text(rep, args.fix, sys.stdout.isatty(), args.quiet, fixed, applied, failures, backups))
+        print(render_text(rep, args.fix, use_color(sys.stdout), args.quiet, fixed, applied, failures, backups))
         if args.audit:
             print(_audit_text(rep))
         if args.rtk_report:
