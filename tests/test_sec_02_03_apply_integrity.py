@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from prism_ai_lint import _runtime
+from prism_ai_lint.restore_log import RestoreLog
 from prism_ai_lint.tui_app import TuiApp
 
 
@@ -49,14 +50,14 @@ def test_sec03_write_error_mid_apply_keeps_a_backup_of_every_target(linter_modul
     rep = m.Report()
     rep.edit(repo / "a.json", "{}\n", '{"a": 1}\n')
     rep.edit(repo / "b.json", "[]\n", "[1]\n")
-    real_write = Path.write_text
+    real_open = Path.open
 
-    def failing_write(self, data, *args, **kwargs):
-        if self.name == "b.json":
+    def failing_open(self, mode="r", *args, **kwargs):
+        if self.name == "b.json" and "+" in mode:
             raise OSError(errno.ENOSPC, "No space left on device")
-        return real_write(self, data, *args, **kwargs)
+        return real_open(self, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_text", failing_write)
+    monkeypatch.setattr(Path, "open", failing_open)
     where, applied, failures = m.apply(rep, roots=[repo])
 
     assert applied == [f"updated {repo / 'a.json'}"]
@@ -97,14 +98,30 @@ def test_new_file_is_not_created_through_a_symlink_planted_after_the_check(linte
     assert not victim.exists()
 
 
+def test_a_file_with_two_names_is_repaired_once(linter_module, sec_box):
+    """Red on base: the second name was reported as changed since the scan, by the repair of the first one."""
+    m = linter_module
+    repo = sec_box.make_repo({"shared/settings.json": "{}\n"})
+    (repo / ".claude").symlink_to("shared")
+    rep = m.Report()
+    names = [repo / "shared" / "settings.json", repo / ".claude" / "settings.json"]
+    for path in names:
+        rep.edits[path] = ("{}\n", '{"a": 1}\n')
+
+    _, applied, failures = m.apply(rep, roots=[repo])
+
+    assert applied == [f"updated {names[0]}"]
+    assert failures == []
+
+
 def test_tui_write_refuses_a_file_changed_since_it_was_read(linter_module, sec_box):
     """Expected: the TUI writer leaves a concurrently edited file alone (F-017)."""
     m = linter_module
     repo = sec_box.make_repo({"agent.md": "edited elsewhere\n"})
-    services = SimpleNamespace(ensure_in_scope=m.ensure_in_scope, backup=m.backup, read_text=m.read_text)
-    app = SimpleNamespace(services=services, restore=[])
+    restore = RestoreLog(sec_box.home / "restore.sh")
+    app = SimpleNamespace(services=SimpleNamespace(ensure_in_scope=m.ensure_in_scope), restore=restore)
 
-    with pytest.raises(OSError, match="changed since it was read"):
+    with pytest.raises(OSError, match="changed since the scan"):
         TuiApp._write_text(app, repo / "agent.md", "new\n", old="original\n")
 
     assert (repo / "agent.md").read_text(encoding="utf-8") == "edited elsewhere\n"

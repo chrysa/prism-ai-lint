@@ -7,6 +7,14 @@ and keep only what you change:
 prism-ai-lint --print-policy > .prism-ai-lint.toml
 ```
 
+## Which file counts
+
+- The file of a repository counts for that repository only, also when several are scanned together.
+- Your own files (`--user`, and your items in the `-i` review) follow `--policy FILE`, or the policy of your home or
+  config folder when that folder is scanned, else the built-in defaults. `--policy FILE` counts everywhere.
+- A file that cannot be read is reported as `POLICY_INVALID` and the built-in defaults apply. A value of another kind than
+  the default one is left out with a warning. With `--policy`, a missing or broken file stops the run (exit code 2).
+
 ## Main tables
 
 | Table | What it controls |

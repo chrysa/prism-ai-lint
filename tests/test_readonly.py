@@ -27,6 +27,17 @@ def _make_long_desc_skill(cfg, name, writable):
     return link / "SKILL.md"
 
 
+def test_the_config_folder_may_be_a_link(linter_module, tmp_path, monkeypatch):
+    """Linked dotfiles. Only a link further down points to a managed store."""
+    (tmp_path / "dotfiles").mkdir()
+    link = tmp_path / ".claude"
+    link.symlink_to(tmp_path / "dotfiles", target_is_directory=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(link))
+    assert linter_module._writable(link / "CLAUDE.md") is True
+    (tmp_path / "dotfiles" / "store").symlink_to(tmp_path, target_is_directory=True)
+    assert linter_module._writable(link / "store" / "CLAUDE.md") is False
+
+
 def test_writable_detects_symlinked_readonly(env, linter_module):
     m = linter_module
     ro = _make_long_desc_skill(env.cfg, "frozen-skill", writable=False)

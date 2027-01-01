@@ -8,6 +8,7 @@ import pytest
 
 from prism_ai_lint.design_content_checker import DesignContentChecker
 from prism_ai_lint.design_messages import DESIGN_SECTIONS
+from prism_ai_lint.restore_log import RestoreLog
 
 NEW_CODES = {"DESIGN_ABSENT", "DESIGN_SECTION_MISSING", "DESIGN_RULE_UNTESTED", "DESIGN_CONTRADICTION"}
 REACT = json.dumps({"dependencies": {"react": "19"}})
@@ -197,7 +198,7 @@ def test_outline_is_written_once_and_never_over_a_file(linter_module, lint, monk
         p for p in linter_module.compute_proposals([], [lint.repo], policy) if p["kind"] == "design-skeleton"
     ]
     edits = linter_module.proposal_edits(proposal, policy)
-    restore = []
+    restore = RestoreLog(tmp_path / "restore.sh")
     linter_module.apply_proposal(proposal, policy, restore, tmp_path, expected_edits=edits)
     assert (lint.repo / "DESIGN.md").read_text(encoding="utf-8").startswith("# Design contract\n")
     with pytest.raises(FileExistsError):

@@ -6,11 +6,13 @@ import json
 import os
 import re
 from bisect import bisect_right
+from collections.abc import Iterator
 from pathlib import Path
 
 from prism_ai_lint._runtime import read_text
 
 FENCE_MIN = 3  # backticks or tildes that open a fenced block
+UNNAMED = "unnamed"  # the slug of a text without a Latin letter or a digit
 IMPORT_RE = re.compile(r"(?<![\w@`])@((?:~/|\.{1,2}/|/)?[\w.\-/]+[\w/])")
 
 
@@ -67,6 +69,21 @@ def _fence(line: str) -> tuple[str, int]:
     mark = body[:1]
     run = len(body) - len(body.lstrip(mark)) if mark in ("`", "~") and mark else 0
     return (mark, run) if run >= FENCE_MIN else ("", 0)
+
+
+def fenced(lines: list[str]) -> Iterator[bool]:
+    """For each line, True when it belongs to a fenced code block, the fences included. The block ends at a
+    fence of the same marker, at least as long as the one that opened it: a longer one can hold examples."""
+    opened, length = "", 0
+    for line in lines:
+        mark, run = _fence(line)
+        rest = line.strip(" \t")[run:]
+        starts = bool(run) and not opened and not (mark == "`" and mark in rest)  # ```code``` is a code span
+        yield bool(opened) or starts
+        if starts:
+            opened, length = mark, run
+        elif mark == opened and run >= length and not rest:
+            opened = ""
 
 
 def split_fences(text: str) -> tuple[list[str], str]:
@@ -134,7 +151,7 @@ def import_targets(path: Path, text: str) -> list[tuple[str, Path]]:
 
 
 def slugify(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "unnamed"
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or UNNAMED
 
 
 def derive_description(text: str) -> str | None:

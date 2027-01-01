@@ -16,7 +16,8 @@ class TuiServices:
     home_path: Callable
     config_dir: Callable
     session_duplicates: Callable
-    is_generated_family: Callable
+    split_families: Callable
+    known_refusal: Callable
     compute_proposals: Callable
     frontmatter_of: Callable
     _writable: Callable
@@ -35,7 +36,7 @@ class TuiServices:
     split_frontmatter: Callable
     set_frontmatter: Callable
     move_to_metadata: Callable
-    backup: Callable
+    policy_for: Callable[[Path, dict], dict]
     ensure_in_scope: Callable[..., None]
     dump_json: Callable
     feedback_rows: Callable[[Report], list[dict]]
