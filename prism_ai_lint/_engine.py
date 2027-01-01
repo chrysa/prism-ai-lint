@@ -211,7 +211,7 @@ except ModuleNotFoundError:
 
 def _detect_version() -> str:
     """The version is computed, never typed: prefer the
-    installed package metadata, else the git tag, else a dev placeholder."""
+    installed package metadata, else the git tag, else a dev placeholder. Without --dirty, which locks the index."""
     try:
         from importlib.metadata import PackageNotFoundError, version
 
@@ -221,7 +221,7 @@ def _detect_version() -> str:
             pass
     except ImportError:
         pass
-    described = ScanGit(Path(__file__).resolve().parent).output("describe", "--tags", "--always", "--dirty", timeout=2)
+    described = ScanGit(Path(__file__).resolve().parent).output("describe", "--tags", "--always", timeout=2)
     return (described or "").strip().lstrip("v") or "0.0.0-dev"  # no git, or a slow one
 
 
