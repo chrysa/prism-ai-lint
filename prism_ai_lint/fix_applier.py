@@ -10,6 +10,7 @@ from pathlib import Path
 
 from prism_ai_lint._runtime import log, read_text
 from prism_ai_lint.report import Report
+from prism_ai_lint.whole_file import WholeFile
 from prism_ai_lint.write_scope import WriteScope
 
 
@@ -63,11 +64,8 @@ class FixApplier:
     @staticmethod
     def create_exclusive(path: Path, content: str) -> None:
         """Create path, failing if anything (a file or a symlink, even dangling) appeared there since the
-        scope check: O_EXCL with O_NOFOLLOW closes that check-then-create window (F-018)."""
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
+        scope check: O_EXCL closes that check-then-create window (F-018)."""
+        WholeFile.create(path, WholeFile.encoded(path, content), mode=0o600)
 
     @staticmethod
     def changed_since(path: Path, old: str) -> str | None:
@@ -132,7 +130,7 @@ class FixApplier:
             if self._refused("write", (p,), old):
                 continue
             try:
-                p.write_text(new, encoding="utf-8")
+                WholeFile.rewrite(p, WholeFile.encoded(p, new))
                 if read_text(p) != new:
                     raise OSError("content not persisted (read-only mount or generated file?)")
                 self.applied.append(f"updated {p}")

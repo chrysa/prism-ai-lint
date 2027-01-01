@@ -136,6 +136,14 @@ def test_a_value_of_another_kind_is_left_out(linter_module, sec_box, capsys, lin
     assert line.split(" ")[0] in capsys.readouterr().err
 
 
+def test_a_folder_name_that_no_system_takes_is_no_folder(sec_box):
+    """Red on 1ac86b2: a traceback, where an existing folder would only have been looked for."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n", POLICY: f'[instructions]\ndoctrine_dir = "{"d" * 300}"\n'})
+    proc = sec_box.run(str(repo), "--generate", *FLAGS)
+    assert proc.returncode in (0, 1)
+    assert "Traceback" not in proc.stderr
+
+
 @pytest.mark.parametrize("text", [None, "[[["], ids=["missing", "not TOML"])
 @pytest.mark.parametrize("flags", [(), ("--dump-reference",)], ids=["scan", "reference"])
 def test_a_policy_that_the_user_names_must_be_readable(sec_box, text, flags):

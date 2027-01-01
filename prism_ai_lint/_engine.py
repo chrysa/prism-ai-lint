@@ -55,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
 from importlib import import_module
@@ -193,6 +194,7 @@ from prism_ai_lint.subagent_model_checker import SubagentModelChecker
 from prism_ai_lint.surfaces_checker import SurfacesChecker
 from prism_ai_lint.terminal_view import Tty
 from prism_ai_lint.tool_registry import ToolRegistry
+from prism_ai_lint.trash_session import TrashSession
 from prism_ai_lint.tui_app import TuiApp
 from prism_ai_lint.tui_services import TuiServices
 from prism_ai_lint.usage_analyzer import UsageAnalyzer
@@ -5168,60 +5170,36 @@ def interactive(
     return app.run(rep, repos, policy, user_scope)
 
 
-def restore_trash(target: str | None) -> int:  # noqa: C901
-    """Move every file of a trash session back where it came from (never overwrites, never through a link).
-    Returns 1 when the requested session is missing or a file could not be restored."""
-    # A trash session written by an older, differently-named build is still
-    # restorable by passing its folder explicitly (--restore <dir>).
-    bases = [Path(os.path.expanduser(f"~/.cache/{n}/trash")) for n in ("prism-ai-lint", "ai-lint")]
-    # Sessions are named by timestamp: the latest across the current and former cache wins.
-    sessions = sorted((d for b in bases if b.is_dir() for d in b.iterdir() if d.is_dir()), key=lambda d: d.name)
-    if target:
-        root = Path(target).expanduser()
-        if not root.is_dir():
-            print(f"Session introuvable : {home_path(str(root))}")
-            return 1
-    elif sessions:
-        root = sessions[-1]
-    else:
+RESTORE_FR = {
+    TrashSession.BACK: ("restauré", "restauré", "restaurés"),
+    TrashSession.SAME: ("déjà présent, laissé dans la corbeille", "déjà présent", "déjà présents"),
+    TrashSession.LEFT: ("échec, gardé dans la corbeille", "échec", "échecs"),
+}
+
+
+def restore_trash(target: str | None) -> int:
+    """Give back what a review removed (--restore). Returns 1 when the requested session is missing or an item
+    could not go back."""
+    sessions = TrashSession.folders()
+    if target and not Path(target).expanduser().is_dir():
+        print(f"Session introuvable : {printable(home_path(target))}")
+        return 1
+    if not target and not sessions:
         print("Aucune session à restaurer.")
         return 0
-    # The files at the top of the session are ours; a removed item is below, under its full path.
-    files = [f for f in sorted(root.rglob("*")) if (f.is_file() or f.is_symlink()) and f.parent != root]
-    if not files:
-        print(f"Session {root.name} : vide, rien à restaurer.")
+    session = TrashSession(Path(target).expanduser() if target else sessions[-1])
+    if session.is_empty():
+        print(f"Session {session.folder.name} : vide, rien à restaurer.")
         return 0
-    moved = skipped = failed = 0
-    for f in files:
-        dest = Path("/") / f.relative_to(root)
-        shown = printable(home_path(str(dest)))
-        if (f.is_symlink() and f.readlink() == dest) or dest.parent.resolve() != dest.parent:
-            # An older version stored a link under the path of its target; or a link now leads elsewhere.
-            failed += 1
-            print(f"  échec : {shown} (un lien mènerait ailleurs ; gardé dans la corbeille)")
-            continue
-        if os.path.lexists(dest):
-            skipped += 1
-            print(f"  déjà présent, laissé dans la corbeille : {shown}")
-            continue
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(f), str(dest))
-        except OSError as e:
-            failed += 1
-            print(f"  échec : {shown} ({printable(str(e))})")
-            continue
-        moved += 1
-        print(f"  restauré : {shown}")
-    parts = [_fr_plural(moved, "fichier") + " restauré" + ("s" if moved >= 2 else "")]  # noqa: PLR2004
-    if skipped:
-        parts.append(_fr_plural(skipped, "déjà présent", "déjà présents"))
-    if failed:
-        parts.append(_fr_plural(failed, "échec"))
-    print(f"Session {root.name} : " + ", ".join(parts) + ".")
+    session.give_back()
+    for outcome, place, why in session.outcomes:
+        print(printable(f"  {RESTORE_FR[outcome][0]} : {home_path(str(place))}" + (f" ({why})" if why else "")))
+    counts = Counter(outcome for outcome, _place, _why in session.outcomes)
+    parts = [_fr_plural(n, *words) for outcome, (_line, *words) in RESTORE_FR.items() if (n := counts[outcome])]
+    print(f"Session {session.folder.name} : " + ", ".join(parts) + ".")
     if len(sessions) > 1 and not target:
         print("Autres sessions : " + ", ".join(s.name for s in sessions[:-1]) + " (--restore <dossier>)")
-    return 1 if failed else 0
+    return 1 if counts[TrashSession.LEFT] else 0
 
 
 # --------------------------------------------------------------------------- #
@@ -5468,7 +5446,7 @@ def scaffold_project(repo: Path, policy: dict, rep: Report) -> None:
     if not pol["instructions"]:
         return
     agents, claude = repo / "AGENTS.md", repo / "CLAUDE.md"
-    if (repo / policy["instructions"]["doctrine_dir"]).is_dir():
+    if os.path.isdir(repo / policy["instructions"]["doctrine_dir"]):
         missing = [f for f in policy["instructions"]["rendered_files"][:2] if not (repo / f).exists()]
         if missing:
             rep.add(
@@ -5860,7 +5838,7 @@ def write_run_log(
             "codes": codes,
         }
         with (d / f"{dt.date.today().isoformat()}.log").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(record) + "\n")  # ASCII: a path of a repository can be no text at all
     except OSError as e:
         log(2, f"run log skipped: {e}")
 
@@ -6738,7 +6716,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             "  prism-ai-lint.py . -i                  interactive review (duplicates, packs, "
             "restructurings)\n"
             "  prism-ai-lint.py . --full-yes          apply repairs and local review actions without prompts\n"
-            "  prism-ai-lint.py --restore             undo the last interactive session\n"
+            "  prism-ai-lint.py --restore             give back what the last -i session removed\n"
             "  prism-ai-lint.py . --strict --format json --no-cli   CI-friendly run\n"
             "\n"
             "read-only by default; --fix and -i are the only writing modes, both reversible.\n"

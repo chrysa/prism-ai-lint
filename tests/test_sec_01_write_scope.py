@@ -157,7 +157,7 @@ def test_interactive_proposal_edit_outside_the_roots_is_refused(linter_module, s
         m._apply_proposal_edits({repo / "refs" / "x.md": ("", "x\n")}, restore)
 
     assert list(sec_box.outside.iterdir()) == []
-    assert restore == []
+    assert not restore
 
 
 def test_tui_write_outside_the_roots_is_refused(linter_module, sec_box, monkeypatch):

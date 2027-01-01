@@ -55,7 +55,7 @@ def test_no_plugin_is_built_behind_a_linked_marketplace(review, kind, files):
         box.to_plugin(kind)
     assert list(box.outside.iterdir()) == []
     assert box.files() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 def test_a_family_moves_whole_or_not_at_all(review):
@@ -133,7 +133,7 @@ def test_a_link_of_the_repository_does_not_lead_into_the_user_folder(review, pla
     with pytest.raises(OSError, match=f"{CROSSING}|already exists"):
         box.apply(proposal)
     assert box.tree() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 def set_aside(box, items):
@@ -166,7 +166,7 @@ def test_a_pack_is_not_parked_where_it_is_still_loaded(review, place, target):
     with pytest.raises(OSError, match="goes through a link"):
         app._park_pack(proposal)
     assert box.tree() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 def test_a_skill_of_the_user_is_not_removed_through_the_repository(review):
@@ -247,7 +247,7 @@ def test_a_plugin_is_not_registered_outside_the_scanned_folders(review, kind, fi
     with pytest.raises(OSError, match="outside the scanned folders"):
         box.to_plugin(kind)
     assert box.tree() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 @pytest.mark.parametrize(("kind", "files"), PLUGINS)
@@ -261,7 +261,7 @@ def test_a_read_only_registry_file_stops_a_plugin_before_the_moves(review, kind,
     with pytest.raises(PermissionError, match=r"settings\.json"):
         box.to_plugin(kind)
     assert box.tree() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 @LOCKS
@@ -278,7 +278,7 @@ def test_a_read_only_folder_stops_a_move_before_it_starts(review, locked):
         with pytest.raises(PermissionError):
             box.remove(box.claude / "skills" / "kit-1")
         assert box.tree() == before
-        assert box.restore == []
+        assert not box.restore
     finally:
         (box.repo / locked).chmod(0o755)
 
@@ -292,7 +292,7 @@ def test_no_undo_no_move(review):
     with pytest.raises(OSError, match="trash"):
         box.to_plugin("generated")
     assert box.tree() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 def test_a_name_that_is_not_utf8_empties_no_registry_file(review):
@@ -344,7 +344,7 @@ def test_a_procedure_stays_where_it_is_when_its_skill_can_not_be_written(review,
     with pytest.raises(OSError):
         box.apply(proposal)
     assert box.tree() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 # ---- nothing replaced, nothing lost
@@ -403,7 +403,7 @@ def test_a_pack_that_lost_an_agent_meanwhile_stays_in_place(review):
     with pytest.raises(FileNotFoundError):
         box.apply(proposal)
     assert box.files() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 @pytest.mark.parametrize(
@@ -426,7 +426,7 @@ def test_an_unusable_registry_file_stops_a_plugin_before_the_moves(review, name,
     with pytest.raises(OSError, match=path.name):
         box.to_plugin(kind)
     assert box.files() == before
-    assert box.restore == []
+    assert not box.restore
 
 
 @pytest.mark.parametrize("saved", UNUSABLE.values(), ids=UNUSABLE)

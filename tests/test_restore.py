@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def _trash_base(env):
     return env.home / ".cache" / "prism-ai-lint" / "trash"
@@ -41,19 +43,19 @@ def test_normal_restore_moves_file_back(env, linter_module, capsys):
     assert "restauré" in capsys.readouterr().out
 
 
-def test_partial_restore_skips_existing(env, linter_module, capsys):
+@pytest.mark.parametrize(("live", "code", "said"), [("trashed", 0, "déjà présent"), ("live", 1, "1 échec")])
+def test_partial_restore_keeps_what_is_there(env, linter_module, capsys, live, code, said):
+    """Another text at the place means that the trashed file did not go back: 1, as docs/tui.md says."""
     original = env.home / "already-there.txt"
-    original.write_text("live")
+    original.write_text(live)
     sess = _trash_base(env) / "20260103T000000"
     stored = sess / str(original.resolve()).lstrip("/")
     stored.parent.mkdir(parents=True)
     stored.write_text("trashed")
-    rc = linter_module.restore_trash(str(sess))
-    assert rc == 0
-    # existing file is untouched, trashed copy stays in the session
-    assert original.read_text() == "live"
-    assert stored.exists()
-    assert "déjà présent" in capsys.readouterr().out
+    assert linter_module.restore_trash(str(sess)) == code
+    assert original.read_text() == live
+    assert stored.read_text() == "trashed"
+    assert said in capsys.readouterr().out
 
 
 def test_a_link_and_a_script_named_like_ours_come_back(env, linter_module):

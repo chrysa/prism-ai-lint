@@ -61,14 +61,20 @@ The displayed `restore.sh` script contains undo commands for edits, moves and th
 registration of a plugin, last action first; run that script to undo them all:
 
 - a place that holds something else since the review (another item, a link) is left alone
-  and named, and the exit code is then 1;
+  and named, and the exit code is then 1. The older changes of that place wait as well, and a
+  new file stays as long as the text that it took over is not back;
+- start the script again once you have repaired such a place: it does what is left to do, and
+  nothing twice;
 - a file that was edited since gets its old text back; the edited text is kept next to the
   script as `undone-1`, `undone-2`, and so on;
 - the repairs of `--fix` in the same run are not part of it: they have their own backup;
 - MCP additions still use the existing explicit command confirmation and are not undone.
 
-The existing `--restore` command restores removed files and links from the session trash;
-it exits with 1 when one of them could not go back.
+A change that fails half way (a full disk, Ctrl-C) leaves the file as it was.
+
+The existing `--restore` command gives back the items that the review removed, from the
+session trash. It exits with 1 when one of them could not go back, for instance because its
+place holds something else.
 
 Conversion previews are available through the dedicated `--convert-to` /
 `--convert-from` route, including `--interactive`; they do not start a writable

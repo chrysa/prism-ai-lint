@@ -57,7 +57,9 @@ section banners:
 | `prism_ai_lint/write_scope.py`, `link_steps.py`, `fix_applier.py` | `WriteScope`: the folders a run may write into, and the repository that a repair or a link must stay in. `LinkSteps`: the links on the way to a path, one at a time. `FixApplier`: backup, moves, chmods, edits and new files of a `Report`, fail closed per file. |
 | `prism_ai_lint/duplicate_advice.py` | `DuplicateAdvice`: which copies of a group of duplicates the `-i` review proposes to remove. Only the copy of a text that stays, and never one that something which stays needs (a link, support files). |
 | `prism_ai_lint/review_change.py`, `review_mover.py`, `review_writer.py` | One `-i` action, all checked before its first change, each change after its undo command (D-058). `ReviewMover`: items moved, parked or trashed. `ReviewWriter`: texts. `ReviewChange`: what both share. |
-| `prism_ai_lint/restore_log.py` | `RestoreLog`: the `restore.sh` of a session, last action first, on disk before each change (D-058). |
+| `prism_ai_lint/restore_log.py`, `restore_step.py` | `RestoreLog`: the `restore.sh` of a session, last action first, on disk before each change (D-058). `RestoreStep`: one command of it and the later steps that it waits for. |
+| `prism_ai_lint/trash_session.py` | `TrashSession`: gives back what a review removed (`--restore`), never over something or through a link. |
+| `prism_ai_lint/whole_file.py` | `WholeFile`: a file gets all of its new content or stays as it was. The review and `FixApplier` write through it. |
 | `prism_ai_lint/local_marketplace.py`, `json_object_file.py` | `LocalMarketplace`: where the review puts a generated plugin, and the edits that register it. `JsonObjectFile`: a JSON file read to be written back; anything but an object is refused. |
 | `prism_ai_lint/api_key_scanner.py` | `ApiKeyScanner`: Anthropic keys in repository files (`API_KEY_LEAK`), placeholders ignored. |
 | `prism_ai_lint/secret_scan.py` | `InlineSecretScanner.check_env_secrets`: literal secrets in env, headers and args; reports, or replaces them by `${VAR}` / removes them. One engine instance (`_SECRETS`), injected into the hook and MCP checkers. |

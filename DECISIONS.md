@@ -11,10 +11,13 @@ change, so a refused action leaves everything in place and the review goes on. N
 another name or a refusal. A generated plugin is always a new one: items that joined a plugin the user has enabled
 would load in every project. A JSON file to rewrite is read by `JsonObjectFile`, which refuses anything but an object.
 The undo command is in `restore.sh` before the change it undoes. The script runs the last action first, leaves alone a
-place that holds something else since then, and keeps each text that it replaces. **Why:** through a linked folder the
+place that holds something else since then, and keeps each text that it replaces. It marks each finished step, so a
+second run does the rest and nothing twice, and a step waits for the later steps of the same place. Every write gives a
+file all of its new content or leaves it as it was (`WholeFile`), for `--fix` as well. **Why:** through a linked folder the
 review moved files out of the scan. An unreadable `settings.json` was taken for an empty one and written back without
 its `deny` rules. Two sections of one title lost one of them. With the undo commands in the order of the actions, a file
-changed twice did not come back. A folder name with a quote ran as a command in `restore.sh`.
+changed twice did not come back. A folder name with a quote ran as a command in `restore.sh`. A second run of the script
+removed an original skill that the first run had given back. A full disk left a cut instruction file.
 
 A scanned repository can be hostile, so it decides nothing about the files of the user. A link that it ships must not
 lead out of it, for `--fix` as for `-i` (`WriteScope`): the config dir of the user is a write root too, and a linked

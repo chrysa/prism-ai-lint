@@ -50,14 +50,14 @@ def test_sec03_write_error_mid_apply_keeps_a_backup_of_every_target(linter_modul
     rep = m.Report()
     rep.edit(repo / "a.json", "{}\n", '{"a": 1}\n')
     rep.edit(repo / "b.json", "[]\n", "[1]\n")
-    real_write = Path.write_text
+    real_open = Path.open
 
-    def failing_write(self, data, *args, **kwargs):
-        if self.name == "b.json":
+    def failing_open(self, mode="r", *args, **kwargs):
+        if self.name == "b.json" and "+" in mode:
             raise OSError(errno.ENOSPC, "No space left on device")
-        return real_write(self, data, *args, **kwargs)
+        return real_open(self, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_text", failing_write)
+    monkeypatch.setattr(Path, "open", failing_open)
     where, applied, failures = m.apply(rep, roots=[repo])
 
     assert applied == [f"updated {repo / 'a.json'}"]
