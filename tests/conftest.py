@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from prism_ai_lint._runtime import state
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "prism-ai-lint.py"
 
@@ -188,6 +190,14 @@ def _build_projects(home: Path) -> list[Path]:
 def _isolate_codex_home(tmp_path_factory, monkeypatch):
     """Never read the developer's real ~/.codex: point CODEX_HOME at an empty, absent folder."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex") / "absent"))
+
+
+@pytest.fixture(autouse=True)
+def _own_run_state():
+    """main() sets the options of its run for the whole process: the next test starts without them."""
+    before = dict(vars(state))
+    yield
+    vars(state).update(before)
 
 
 @pytest.fixture(autouse=True)
