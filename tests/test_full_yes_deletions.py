@@ -16,7 +16,8 @@ def _app(m, monkeypatch, tty, allow):
     app = m._tui_app()
     app.full_yes = True
     app.allow_deletions = allow
-    app.done = {}
+    app.repos = []
+    app._start_session(user_scope=False)
     return app
 
 
