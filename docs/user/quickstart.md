@@ -31,7 +31,7 @@ steps. `--details` prints every finding with a `→ fix` line.
 ```sh
 prism-ai-lint . --fix        # automatic repairs, in passes until stable; backups in ~/.cache/prism-ai-lint/
 prism-ai-lint . -i           # interactive review: duplicates, packs, long descriptions, model...
-prism-ai-lint --restore      # undo the last interactive session
+prism-ai-lint --restore      # give back what the last interactive session removed
 ```
 
 `--diff` shows exactly what changed.

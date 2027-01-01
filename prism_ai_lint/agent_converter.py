@@ -11,6 +11,8 @@ from prism_ai_lint.agent_contract import AgentContract
 from prism_ai_lint.agents_adapter import AgentsAdapter
 from prism_ai_lint.claude_adapter import ClaudeAdapter
 from prism_ai_lint.codex_adapter import CodexAdapter
+from prism_ai_lint.report import printable, printable_lines
+from prism_ai_lint.whole_file import WholeFile
 
 ADAPTERS = {a.name: a for a in (ClaudeAdapter(), CodexAdapter(), AgentsAdapter())}
 
@@ -26,6 +28,8 @@ ALIASES = {
     "chatgpt": "codex",
 }
 ECOSYSTEMS = (*ADAPTERS, *ALIASES)
+
+ALREADY_CONVERTED = "target already matches the conversion; nothing to write"
 
 
 def canonical(name: str | None) -> str | None:
@@ -51,6 +55,14 @@ class AgentConverter:
         except (OSError, UnicodeError):
             contract.warn("UNREADABLE_SOURCE", rel, "Cannot read UTF-8 instruction content.")
             return None
+
+    @classmethod
+    def _read_target(cls, root: Path, path: Path, contract: AgentContract) -> str | None:
+        """What the conversion would replace. Another name of the same file can lie anywhere, and would change too."""
+        content = cls._read(root, path, contract)
+        if content is not None and path.stat().st_nlink > 1:
+            contract.warn("UNSAFE_TARGET", path.name, "The target has several hard links; replace it by a copy first.")
+        return content
 
     @staticmethod
     def _inspect(contract: AgentContract, rel: str, content: str) -> None:
@@ -115,7 +127,7 @@ class AgentConverter:
                 "Codex override takes precedence over the proposed AGENTS.md; resolve manually.",
             )
         target_path = root / ADAPTERS[target].target
-        existing = self._read(root, target_path, contract)
+        existing = self._read_target(root, target_path, contract)
         if existing is not None and existing != output:
             contract.warn(
                 "TARGET_CONFLICT",
@@ -163,16 +175,18 @@ class AgentConverter:
         *,
         approved: bool,
         preview_existing: str | None,
-        backup: Callable[[Path, str], None] | None = None,
+        backup: Callable[[Path, str | None], None] | None = None,
     ) -> dict:
         """Write the converted target file — only with explicit human approval and
         when the preview is still fresh. The target (CLAUDE.md / AGENTS.md) is a
         critical content file, so application requires approval (issue #16); it is
-        never written silently. Returns an outcome dict (never raises on refusal).
+        never written silently, nor through a link, which could leave the repository
+        (SEC-01). Returns an outcome dict (never raises on refusal).
 
         preview_existing is the target content the reviewer saw; if the file has
         changed since (stale preview), the write is refused. backup, when given, is
-        called with (path, old_content) before overwriting so the change is undoable.
+        called before the write with (path, old_content), or (path, None) for a new
+        file, so the change is undoable: when it fails, nothing is written.
         """
         root = root.absolute()
         target_path = root / ADAPTERS[target].target
@@ -181,26 +195,48 @@ class AgentConverter:
         # Recompute fresh so we never write redacted content and catch late changes.
         contract = self._contract(root, source)
         if contract.diagnostics:
-            return {"applied": False, "reason": "unresolved diagnostics; resolve them before applying"}
+            return {"applied": False, "reason": self._unresolved(contract.diagnostics)}
         output = contract.render()
-        current = self._read(root, target_path, AgentContract())
-        if current == output:
-            return {"applied": False, "reason": "target already matches the conversion; nothing to write"}
-        if (current or "") != (preview_existing or ""):
-            return {"applied": False, "reason": "stale preview: the target changed since it was shown; re-run"}
+        seen = AgentContract()
+        current = self._read_target(root, target_path, seen)
+        if reason := self._target_refusal(seen=seen, current=current, output=output, preview=preview_existing):
+            return {"applied": False, "reason": reason}
         try:
-            if current is not None and backup is not None:
+            data = output.encode("utf-8")  # before the undo is written: a source name may not be UTF-8
+            if backup is not None:
                 backup(target_path, current)
-            target_path.write_text(output, encoding="utf-8")
-        except OSError as error:
+            if current is None:
+                WholeFile.create(target_path, data)
+            else:
+                WholeFile.rewrite(target_path, data)
+        except (OSError, UnicodeError) as error:
             return {"applied": False, "reason": f"write failed: {error}"}
-        return {"applied": True, "path": target_path.name, "created": current is None}
+        return {"applied": True, "path": target_path.name}
+
+    @staticmethod
+    def _unresolved(diagnostics: list[dict[str, str]]) -> str:
+        """The refusal of a source, with its first cause; the preview lists every one."""
+        first, *others = diagnostics
+        more = f" (+{len(others)} more)" if others else ""
+        cause = f"{first['code']} [{first['path']}]: {first['message']}"
+        return f"unresolved diagnostics; resolve them before applying: {cause}{more}"
+
+    @staticmethod
+    def _target_refusal(*, seen: AgentContract, current: str | None, output: str, preview: str | None) -> str | None:
+        """Why the target must stay as it is, or None when it can be written."""
+        if seen.diagnostics:  # a link or unreadable content: no preview showed it and no backup would hold it
+            return f"write refused: {seen.diagnostics[0]['message']}"
+        if current == output:
+            return ALREADY_CONVERTED
+        if (current or "") != (preview or ""):
+            return "stale preview: the target changed since it was shown; re-run"
+        return None
 
     def render_text(self, plans: list[dict]) -> str:
         lines = ["AGENT CONVERSION PREVIEW (read-only)"]
         for plan in plans:
-            lines += [f"\n{plan['repository']}: {plan['source']} -> {plan['target']}", plan["scope"]]
+            lines += [f"\n{printable(plan['repository'])}: {plan['source']} -> {plan['target']}", plan["scope"]]
             for d in plan["diagnostics"]:
-                lines.append(f"  {d['code']} [{d['path']}]: {d['message']}")
-            lines += ["Human validation required; no files were written.", plan["output"]["diff"]]
+                lines.append(printable(f"  {d['code']} [{d['path']}]: {d['message']}"))
+            lines += ["Human validation required; no files were written.", printable_lines(plan["output"]["diff"])]
         return "\n".join(lines)

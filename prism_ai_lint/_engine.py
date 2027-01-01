@@ -46,15 +46,18 @@ import argparse
 import copy
 import datetime as dt
 import difflib
+import io
+import itertools
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Container, Iterator
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -68,6 +71,8 @@ if not __package__:
 import tomllib
 
 from prism_ai_lint._markup import (
+    UNNAMED,
+    fenced,
     frontmatter_of,
     import_targets,
     move_to_metadata,
@@ -123,6 +128,7 @@ from prism_ai_lint._runtime import (
     git,
     is_ignored,
     is_tracked,
+    item_folders,
     json_section,
     lenient_json,
     log,
@@ -131,7 +137,7 @@ from prism_ai_lint._runtime import (
 )
 from prism_ai_lint.agent_aligner import AgentAligner
 from prism_ai_lint.agent_contract import AgentContract
-from prism_ai_lint.agent_converter import ADAPTERS, ECOSYSTEMS, AgentConverter, canonical
+from prism_ai_lint.agent_converter import ADAPTERS, ALREADY_CONVERTED, ECOSYSTEMS, AgentConverter, canonical
 from prism_ai_lint.ape_hook_checker import ApeHookChecker
 from prism_ai_lint.api_key_scanner import ApiKeyScanner
 from prism_ai_lint.claude_files_checker import DESIGN_CONTRACTS, ClaudeFilesChecker
@@ -145,6 +151,7 @@ from prism_ai_lint.contradiction_checker import ContradictionChecker
 from prism_ai_lint.cross_tool_duplicate_checker import CrossToolDuplicateChecker
 from prism_ai_lint.design_messages import DESIGN_BRIEF_EN, DESIGN_BRIEF_FR, DESIGN_HINTS
 from prism_ai_lint.desktop_checker import DesktopChecker
+from prism_ai_lint.duplicate_advice import DuplicateAdvice
 from prism_ai_lint.duplicate_finder import DuplicateFinder
 from prism_ai_lint.env_checker import EnvChecker
 from prism_ai_lint.feedback_renderer import FeedbackRenderer
@@ -160,6 +167,7 @@ from prism_ai_lint.import_overlap_checker import ImportOverlapChecker
 from prism_ai_lint.instruction_checker import InstructionChecker
 from prism_ai_lint.issue_reporter import Anonymizer, IssueReporter, local_identity
 from prism_ai_lint.llmtrim_checker import LlmtrimChecker
+from prism_ai_lint.local_marketplace import LocalMarketplace
 from prism_ai_lint.mcp_checker import McpChecker
 from prism_ai_lint.mod_checker import ModChecker
 from prism_ai_lint.other_tools_checker import OtherToolsChecker
@@ -169,11 +177,16 @@ from prism_ai_lint.permission_rule import PermissionRule
 from prism_ai_lint.permission_rules_checker import PermissionRulesChecker
 from prism_ai_lint.plugin_registry import PluginRegistry
 from prism_ai_lint.plugin_trust import PluginTrust
+from prism_ai_lint.policy_file import PolicyFile
 from prism_ai_lint.portfolio_checker import PortfolioChecker
 from prism_ai_lint.project_profile import ProjectProfiler
 from prism_ai_lint.reference_freshness import ReferenceFreshness
-from prism_ai_lint.report import Report, configure_report_context, printable
+from prism_ai_lint.report import Report, configure_report_context, printable, printable_lines
 from prism_ai_lint.restore_log import RestoreLog as RestoreLog
+from prism_ai_lint.review_mover import ReviewMover
+from prism_ai_lint.review_writer import ReviewWriter
+from prism_ai_lint.scan_git import ScanGit
+from prism_ai_lint.scan_policies import ScanPolicies
 from prism_ai_lint.secret_scan import InlineSecretScanner
 from prism_ai_lint.self_update import SelfUpdater
 from prism_ai_lint.skill_agent_checker import SKILL_GRANTS, SkillAgentChecker
@@ -182,6 +195,7 @@ from prism_ai_lint.subagent_model_checker import SubagentModelChecker
 from prism_ai_lint.surfaces_checker import SurfacesChecker
 from prism_ai_lint.terminal_view import Tty
 from prism_ai_lint.tool_registry import ToolRegistry
+from prism_ai_lint.trash_session import TrashSession
 from prism_ai_lint.tui_app import TuiApp
 from prism_ai_lint.tui_services import TuiServices
 from prism_ai_lint.usage_analyzer import UsageAnalyzer
@@ -197,7 +211,7 @@ except ModuleNotFoundError:
 
 def _detect_version() -> str:
     """The version is computed, never typed: prefer the
-    installed package metadata, else the git tag, else a dev placeholder."""
+    installed package metadata, else the git tag, else a dev placeholder. Without --dirty, which locks the index."""
     try:
         from importlib.metadata import PackageNotFoundError, version
 
@@ -207,19 +221,8 @@ def _detect_version() -> str:
             pass
     except ImportError:
         pass
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(Path(__file__).resolve().parent), "describe", "--tags", "--always", "--dirty"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-        tag = (out.stdout or "").strip().lstrip("v")
-        if tag:
-            return tag
-    except (OSError, ValueError, subprocess.SubprocessError):  # no git, or a slow one (TimeoutExpired)
-        pass
-    return "0.0.0-dev"
+    described = ScanGit(Path(__file__).resolve().parent).output("describe", "--tags", "--always", timeout=2)
+    return (described or "").strip().lstrip("v") or "0.0.0-dev"  # no git, or a slow one
 
 
 VERSION = _detect_version()
@@ -988,6 +991,7 @@ def progress(done: int, total: int, label: str = "", phase: str = "scan") -> Non
     filled = int(width * done / total)
     bar = "█" * filled + "░" * (width - filled)
     end = "\n" if done >= total else ""
+    label = printable(label)
     lbl = (label[:40] + "…") if len(label) > 41 else label  # noqa: PLR2004
     print(
         f"\r\033[2m  {phase} [{bar}] {done}/{total} {lbl}\033[0m\033[K{end}",
@@ -1002,71 +1006,16 @@ def progress(done: int, total: int, label: str = "", phase: str = "scan") -> Non
 # --------------------------------------------------------------------------- #
 
 
-def deep_merge(base: dict, override: dict) -> dict:
-    out = copy.deepcopy(base)
-    for k, v in override.items():
-        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
-    return out
-
-
-def _typed_policy(default: dict, override: dict, prefix: str) -> dict:
-    """The override without the values whose type differs from the default's: the file belongs to the scanned
-    project, and a table replaced by a string would stop the scan. Unknown keys are kept."""
-    out = {}
-    for key, value in override.items():
-        base = default.get(key)
-        if isinstance(base, dict) and isinstance(value, dict):
-            out[key] = _typed_policy(base, value, f"{prefix}{key}.")
-        elif base is None or type(value) is type(base) or (type(base) is float and type(value) is int):
-            out[key] = value
-        else:
-            print(
-                f"warning: policy key {printable(prefix + key)!r} ignored: expected {type(base).__name__}",
-                file=sys.stderr,
-            )
-    return out
-
-
 def load_policy(path: Path | None, repos: list[Path]) -> dict:
-    # Prefer .prism-ai-lint.toml; accept the former .ai-lint.toml / .claude-lint.toml / .agent-lint.toml names too.
-    candidates = (
-        [path]
-        if path
-        else [
-            r / n
-            for r in repos
-            for n in (".prism-ai-lint.toml", ".ai-lint.toml", ".claude-lint.toml", ".agent-lint.toml")
-        ]
-    )
-    policy, source = copy.deepcopy(DEFAULT_POLICY), "built-in defaults"
-    for c in candidates:
-        if c and c.is_file():
-            if c.name != ".prism-ai-lint.toml" and not path:
-                print(f"warning: {c} is a former policy name; rename it to .prism-ai-lint.toml", file=sys.stderr)
-            with c.open("rb") as fh:
-                policy = deep_merge(policy, _typed_policy(DEFAULT_POLICY, tomllib.load(fh), ""))
-            source = str(c)
-            break
-    ref = policy.get("reference", {})
-    KNOWN_SETTINGS_KEYS.update(ref.get("extra_settings_keys", []))
-    KNOWN_HOOK_EVENTS.update(ref.get("extra_hook_events", []))
-    KNOWN_TOOLS.update(ref.get("extra_tools", []))
-    SKILL_FIELDS.update(ref.get("extra_skill_fields", []))
-    AGENT_FIELDS.update(ref.get("extra_agent_fields", []))
-    log(
-        1,
-        f"policy: {source}" + (f" (reference data checked {ref['docs_checked']})" if ref.get("docs_checked") else ""),
-    )
-    log(3, "resolved policy: " + json.dumps(policy, ensure_ascii=False))
-    extra: list[str] = []
-    for entry in policy["critical"]["extra_files"]:
-        rel = Path(str(entry))
-        if isinstance(entry, str) and entry and not rel.is_absolute() and ".." not in rel.parts:
-            extra.append(rel.as_posix())
-        else:
-            print(f"warning: [critical] extra_files: ignored {entry!r} (repo-relative path expected)", file=sys.stderr)
-    state.critical_extra = tuple(extra)
-    return policy
+    """Load the policies of this run; the one returned is for what no single repository decides."""
+    state.policies = ScanPolicies(DEFAULT_POLICY, path, repos)
+    state.critical_extra = state.policies.critical_files()
+    return state.policies.of_run()
+
+
+def policy_for(path: Path, policy: dict) -> dict:
+    """The policy that decides about path, or policy when no run has loaded any."""
+    return state.policies.of(path, policy) if state.policies else policy
 
 
 configure_report_context(
@@ -1647,8 +1596,9 @@ def check_helpers(settings: dict, base: Path, path: Path, rep: Report, scope: st
         if not script.exists():
             rep.add("error", "HELPER_SCRIPT", path, f"{key}: script not found: {script}")
         elif not os.access(script, os.X_OK) and script not in rep.chmods:
-            rep.add("warn", "HELPER_SCRIPT", path, f"{key}: {script} is not executable", True)
-            rep.chmods.append(script)
+            _HOOKS.make_executable(
+                script, base, scope, rep, ("HELPER_SCRIPT", path, f"{key}: {script} is not executable")
+            )
 
 
 def check_plugin_settings(settings: dict, path: Path, rep: Report, scope: str) -> None:
@@ -1890,16 +1840,15 @@ def check_marketplace(root: Path, rep: Report, policy: dict) -> None:  # noqa: C
         names.add(p["name"])
         src = p["source"]
         if isinstance(src, str) and src.startswith("./"):
-            target = (root / src).resolve()
-            if not target.exists():
-                rep.add(
-                    "error",
-                    "MARKETPLACE",
-                    mf,
-                    f"plugins[{p['name']}]: source {src!r} does not exist",
-                )
+            target = root / src
+            if not WriteScope.is_within(target, root):
+                why = "leads outside the marketplace folder; not read"
+            elif not target.exists():
+                why = "does not exist"
             else:
-                check_plugin_dir(target, rep, policy)
+                check_plugin_dir(target.resolve(), rep, policy)
+                continue
+            rep.add("error", "MARKETPLACE", mf, f"plugins[{p['name']}]: source {src!r} {why}")
 
 
 def check_output_styles(root: Path, rep: Report) -> None:
@@ -3455,6 +3404,10 @@ HINTS.update(
             "Each config item type has an expected scope (policy.scopes); an out-of-scope item is likely misplaced.",
             DOCS + "settings-reference",
         ),
+        "POLICY_INVALID": (
+            "The policy file of this repository can not be read, so its choices do not apply: repair or remove it.",
+            "",
+        ),
     }
 )
 
@@ -3526,7 +3479,7 @@ def listing_group(p: Path) -> str:
         i = len(parts) - 1 - parts[::-1].index("agents")
         sub = parts[i + 1] if len(parts) > i + 2 else ""
         base = short_path(str(Path(*parts[: i + 1])))
-        return f"{base}/{sub}" if sub else base
+        return f"{base}/{printable(sub)}" if sub else base
     if "skills" in parts:
         i = len(parts) - 1 - parts[::-1].index("skills")
         return short_path(str(Path(*parts[: i + 1])))
@@ -3950,11 +3903,8 @@ def _ask(prompt: str, choices: str = "yN") -> str:
     return raw or (choices[-1].lower() if choices else "")
 
 
-def _trash(path: Path, trash_root: Path, log_lines: list[str]) -> None:
-    dest = trash_root / str(path.resolve()).lstrip("/")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(path), str(dest))
-    log_lines.append(f"mv '{dest}' '{path}'")
+def _trash(path: Path, trash_root: Path, restore: RestoreLog) -> None:
+    ReviewMover(ensure_in_scope, restore).trash(path, trash_root)
 
 
 # --------------------------------------------------------------------------- #
@@ -4031,11 +3981,9 @@ FILE_PATHS = [
 def _sections(text: str) -> list[tuple[str, list[str]]]:
     """Split Markdown into (H2 title, lines) sections, fence-aware. First item: preamble."""
     out: list[tuple[str, list[str]]] = [("", [])]
-    fence = False
-    for line in text.splitlines():
-        if re.match(r"^\s*(```|~~~)", line):
-            fence = not fence
-        if not fence and re.match(r"^##\s+\S", line):
+    lines = text.splitlines()
+    for line, in_code in zip(lines, fenced(lines), strict=True):
+        if not in_code and re.match(r"^##\s+\S", line):
             out.append((line[3:].strip(), [line]))
         else:
             out[-1][1].append(line)
@@ -4047,15 +3995,12 @@ MANAGED_BLOCK_RE = re.compile(r"DO NOT EDIT|managed by|<!--\s*[\w.:-]+:(start|be
 
 def _movable_section(lines: list[str]) -> bool:
     """A section is movable only if it is a plain H2 body: no managed block, no H1 of another document."""
-    fence = False
-    for line in lines[1:]:
-        if re.match(r"^\s*(```|~~~)", line):
-            fence = not fence
-        if fence:
-            continue
-        if MANAGED_BLOCK_RE.search(line) or re.match(r"^#\s+\S", line):
-            return False
-    return True
+    body = lines[1:]
+    return not any(
+        MANAGED_BLOCK_RE.search(line) or re.match(r"^#\s+\S", line)
+        for line, in_code in zip(body, fenced(body), strict=True)
+        if not in_code
+    )
 
 
 _RULE_WORDS = ("negotiable", "must", "never", "always", "rule", "convention", "security", "policy", "standard")
@@ -4075,22 +4020,14 @@ def _git_ignored(path: Path) -> bool:
     cwd = path.parent
     while not cwd.is_dir() and cwd != cwd.parent:
         cwd = cwd.parent
-    try:
-        r = subprocess.run(
-            ["git", "check-ignore", "-q", "--", str(path)],
-            cwd=cwd,
-            capture_output=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0
+    return is_ignored(cwd, str(path))
 
 
 def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
-    pol = policy["restructure"]
     props: list[dict] = []
     for root in [r for r in roots if r.is_dir()]:
+        own = policy_for(root, policy)
+        pol = own["restructure"]
         ad = root / "agents"
         if ad.is_dir():
             packs: dict[Path, list[Path]] = {}
@@ -4144,7 +4081,7 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                 sk = d / "SKILL.md"
                 text = read_text(sk) or ""
                 n = text.count("\n") + 1
-                if n > policy["skills"]["max_lines"] and len(_sections(text)) >= 4:  # noqa: PLR2004
+                if n > own["skills"]["max_lines"] and len(_sections(text)) >= 4:  # noqa: PLR2004
                     props.append(
                         {
                             "kind": "split-skill",
@@ -4213,16 +4150,16 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                             "title": f"scope rule {short_path(str(f))} to {hits[0][0]}",
                         }
                     )
-    cfgs = [config_dir() / "CLAUDE.md"] + [r / n for r in repos for n in ("CLAUDE.md", ".claude/CLAUDE.md")]
-    for c in cfgs:
+    for c in [r / "CLAUDE.md" for r in (*repos, *roots)]:
+        pol = policy_for(c, policy)["restructure"]
         text = read_text(c) or ""
         for title, lines in _sections(text)[1:]:
             steps = sum(1 for l in lines if re.match(r"^\s*(\d+\.|-|\*)\s+", l))
             if (
-                len(lines) >= policy["restructure"]["procedure_min_lines"]
+                len(lines) >= pol["procedure_min_lines"]
                 and steps >= 6  # noqa: PLR2004
                 and _movable_section(lines)
-                and not _is_rule_title(title, policy["restructure"].get("keep_in_instructions"))
+                and not _is_rule_title(title, pol.get("keep_in_instructions"))
                 and not _git_ignored(_procedure_skill_path(c, title))
             ):
                 props.append(
@@ -4230,13 +4167,14 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
                         "kind": "procedure-to-skill",
                         "path": c,
                         "section": title,
+                        "lines": lines,
                         "gain": est("\n".join(lines)),
                         "title": f"move procedure '{title}' from {short_path(str(c))} into a skill",
                     }
                 )
 
     if state.generate:
-        props += [p for r in repos if (p := DESIGN_CONTRACTS.proposal(r, policy))]
+        props += [p for r in repos if (p := DESIGN_CONTRACTS.proposal(r, policy_for(r, policy)))]
 
     def _applicable(p: dict) -> bool:
         # Drop proposals whose targets can't be written (symlinked / synced stores),
@@ -4252,44 +4190,22 @@ def compute_proposals(roots: list[Path], repos: list[Path], policy: dict) -> lis
     return sorted((p for p in props if _applicable(p)), key=lambda p: -p["gain"])
 
 
-def _local_marketplace(policy: dict) -> tuple[Path, str]:
-    # The policy comes from the scanned project: only a plain kebab-case name may reach the user's settings.
-    name = str(policy["restructure"]["marketplace_name"])
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
-        name = "personal"
-    return config_dir() / "local-marketplace", name
-
-
-def _register_plugin(plugin: str, desc: str, policy: dict, restore: list[str]) -> None:
-    # The name becomes a directory under the marketplace: never let it leave it.
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", plugin):
-        raise ValueError(f"invalid plugin name {plugin!r}: kebab-case, at most 64 characters")
-    mk, name = _local_marketplace(policy)
-    mf = mk / ".claude-plugin" / "marketplace.json"
-    ensure_in_scope(mf, mk / "plugins" / plugin, config_dir() / "settings.json")
-    data = load_json_file(mf)
-    data.setdefault("name", name)
-    data.setdefault("owner", {"name": "local"})
-    plugins = data.setdefault("plugins", [])
-    if not any(p.get("name") == plugin for p in plugins):
-        plugins.append({"name": plugin, "source": f"./plugins/{plugin}", "description": desc})
-    mf.parent.mkdir(parents=True, exist_ok=True)
-    mf.write_text(dump_json(data), encoding="utf-8")
-    pdir = mk / "plugins" / plugin / ".claude-plugin"
-    pdir.mkdir(parents=True, exist_ok=True)
-    (pdir / "plugin.json").write_text(
-        dump_json({"name": plugin, "version": "1.0.0", "description": desc}), encoding="utf-8"
-    )
-    us = config_dir() / "settings.json"
-    try:
-        udata = json.loads(read_text(us) or "{}")
-    except (ValueError, RecursionError):
-        return
-    km = udata.setdefault("extraKnownMarketplaces", {})
-    if name not in km:
-        backup([us])
-        km[name] = {"source": {"source": "directory", "path": str(mk)}}
-        us.write_text(dump_json(udata), encoding="utf-8")
+def _to_plugin(
+    items: list[Path], *, folder: str, name: str, desc: str, policy: dict, restore: RestoreLog
+) -> tuple[str, str]:
+    """Move items into a folder of a new local plugin and register it, once every check passed.
+    Returns the names of the plugin and of its marketplace."""
+    if slugify(name) == UNNAMED:
+        raise OSError(f"{items[0].parent}: no Latin letter or digit to name a plugin with; rename the folder first")
+    marketplace = LocalMarketplace(policy_for(config_dir(), policy))
+    plugin = marketplace.free_plugin(slugify(name))
+    registration = marketplace.registration(plugin, desc)
+    writer, mover = ReviewWriter(ensure_in_scope, restore), ReviewMover(ensure_in_scope, restore)
+    writer.check(registration)
+    mover.check_links(items)
+    mover.move(mover.places(items, marketplace.plugin_folder(plugin) / folder))
+    writer.write(registration)
+    return plugin, marketplace.name
 
 
 def _procedure_skill_path(path: Path, title: str) -> Path:
@@ -4313,49 +4229,57 @@ def proposal_edits(p: dict, policy: dict) -> dict[Path, tuple[str, str]]:
         return {path: (text, set_frontmatter(text, {"paths": p["glob"]}))}
     sections = _sections(text)
     title = p["section"]
-    lines = next(lines for heading, lines in sections if heading == title)
-    slug = slugify(title)[:40]
-    cfg = config_dir()
-    root = path.parent
-    if path.parent != cfg and path.parent.name != ".claude":
-        root = path.parent / ".claude"
-    skill = root / "skills" / slug / "SKILL.md"
-    if skill.exists():
-        raise FileExistsError(f"{skill} already exists; review it manually before extracting this procedure")
+    offered = p.get("lines")  # two sections may share a title
+    index = next((i for i, (head, body) in enumerate(sections) if head == title and offered in (None, body)), None)
+    if index is None:
+        raise OSError(f"{path}: the section {title!r} changed since the scan; run the review again")
+    lines = sections[index][1]
+    skill = _procedure_skill_path(path, title)
+    slug = skill.parent.name
+    if slug == UNNAMED:
+        raise OSError(f"{path}: the title {title!r} has no Latin letter or digit to name a skill with; rename it first")
+    # /name runs the user's own skill before the one of the project, and a skill before a command.
+    folders = (skill.parents[2], config_dir())
+    names = [folder / item for folder in folders for item in (f"skills/{slug}/SKILL.md", f"commands/{slug}.md")]
+    if taken := next((name for name in names if os.path.lexists(name)), None):
+        raise FileExistsError(f"{taken} already exists; review it manually before extracting this procedure")
     body = "\n".join(lines[1:]).strip()
     content = (
         f"---\nname: {slug}\ndescription: "
         f"{yaml_scalar('Procedure: ' + title + '. Use when this procedure is needed.')}\n---\n\n{body}\n"
     )
-    replacement = [
-        line
-        for heading, lines in sections
-        for line in (lines if heading != title else [f"## {title}", "", f"Follow the /{slug} skill."])
-    ]
+    sections[index] = (title, [f"## {title}", "", f"Follow the /{slug} skill."])
+    replacement = [line for _head, body in sections for line in body]
     return {path: (text, "\n".join(replacement) + "\n"), skill: ("", content)}
 
 
-def _apply_proposal_edits(edits: dict[Path, tuple[str, str]], restore: list[str]) -> None:
-    existing = [path for path in edits if path.exists()]
-    ensure_in_scope(*edits)
-    for path, (old, _new) in edits.items():
-        if (read_text(path) or "") != old:
-            raise OSError(f"{path} changed after the preview; review the proposal again")
-    saved = backup(existing)
-    for path, (_old, new) in edits.items():
-        if path in existing:
-            snapshot = saved / str(path.resolve()).lstrip("/")
-            restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(path))}")
-        else:
-            restore.append(f"rm -f {shlex.quote(str(path))}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(new, encoding="utf-8")
+def _command_move(p: dict) -> dict[Path, Path]:
+    return {p["path"]: p["root"] / "skills" / p["path"].stem / "SKILL.md"}
+
+
+def known_refusal(p: dict, policy: dict) -> str | None:
+    """Why the action of a proposal can not pass as things are, or None. The review says it instead of asking."""
+    unused = RestoreLog.new_session()  # nothing is written before the first change
+    try:
+        if p["kind"] == "procedure-to-skill":
+            ReviewWriter(ensure_in_scope, unused).check(proposal_edits(p, policy))
+        elif p["kind"] == "command-to-skill":
+            ReviewMover(ensure_in_scope, unused).check(_command_move(p))
+        elif p["kind"] == "skill-family":
+            ReviewMover.check_links(p["dirs"])
+    except OSError as error:
+        return str(error)
+    return None
+
+
+def _apply_proposal_edits(edits: dict[Path, tuple[str, str]], restore: RestoreLog) -> None:
+    ReviewWriter(ensure_in_scope, restore).write(edits)
 
 
 def apply_proposal(
     p: dict,
     policy: dict,
-    restore: list[str],
+    restore: RestoreLog,
     trash_root: Path,
     *,
     expected_edits: dict[Path, tuple[str, str]] | None = None,
@@ -4372,11 +4296,19 @@ def apply_proposal(
     return "unsupported"
 
 
-def _apply_plugin_proposal(p: dict, policy: dict, restore: list[str]) -> str:
-    mk, mname = _local_marketplace(policy)
+def _apply_plugin_proposal(p: dict, policy: dict, restore: RestoreLog) -> str:
     kind = p["kind"]
-    plugin, desc = _move_agent_pack(p, mk, restore) if kind == "agent-pack" else _move_skill_family(p, mk, restore)
-    _register_plugin(plugin, desc, policy, restore)
+    if kind == "agent-pack":
+        items, folder = p["files"], "agents"
+        name = "-".join(p["path"].relative_to(p["root"] / "agents").parts)
+        desc = f"{len(items)} subagents from {p['path'].name}"
+    else:
+        items, folder = p["dirs"], "skills"
+        name = p["prefix"] + "-skills"
+        desc = f"{len(items)} {p['prefix']} skills"
+    plugin, mname = _to_plugin(items, folder=folder, name=name, desc=desc, policy=policy, restore=restore)
+    if kind == "agent-pack":
+        ReviewMover(ensure_in_scope, restore).remove_emptied({f.parent for f in items}, p["root"] / "agents")
     return (
         f"plugin '{plugin}@{mname}' created, not loaded anywhere yet. In a project that "
         f"needs it: /plugin -> "
@@ -4389,44 +4321,16 @@ def _apply_plugin_proposal(p: dict, policy: dict, restore: list[str]) -> str:
     )
 
 
-def _move_agent_pack(p: dict, mk: Path, restore: list[str]) -> tuple[str, str]:
-    plugin = slugify("-".join(p["path"].relative_to(p["root"] / "agents").parts))
-    target = mk / "plugins" / plugin / "agents"
-    target.mkdir(parents=True, exist_ok=True)
-    for f in p["files"]:
-        dest = target / f.name
-        if dest.exists():
-            dest = target / f"{slugify(f.parent.name)}-{f.name}"
-        shutil.move(str(f), str(dest))
-        restore.append(f"mkdir -p {shlex.quote(str(f.parent))} && mv {shlex.quote(str(dest))} {shlex.quote(str(f))}")
-    for d in sorted({f.parent for f in p["files"]}, key=lambda x: -len(x.parts)):
-        try:
-            d.rmdir()
-        except OSError:
-            pass
-    desc = f"{len(p['files'])} subagents from {p['path'].name}"
-    return plugin, desc
+def _free_reference(folder: Path, title: str, taken: Container[Path]) -> Path:
+    """A reference file that does not exist yet: two sections can share a title, and the user can own the name."""
+    stem = slugify(title)[:40]
+    names = itertools.chain([f"{stem}.md"], (f"{stem}-{n}.md" for n in itertools.count(2)))
+    return next(p for name in names if (p := folder / name) not in taken and not os.path.lexists(p))
 
 
-def _move_skill_family(p: dict, mk: Path, restore: list[str]) -> tuple[str, str]:
-    plugin = slugify(p["prefix"] + "-skills")
-    target = mk / "plugins" / plugin / "skills"
-    target.mkdir(parents=True, exist_ok=True)
-    for d in p["dirs"]:
-        dest = target / d.name
-        if dest.exists():
-            dest = target / f"{slugify(d.parent.name)}-{d.name}"
-        ensure_in_scope(d, dest)
-        shutil.move(str(d), str(dest))
-        restore.append(f"mv {shlex.quote(str(dest))} {shlex.quote(str(d))}")
-    desc = f"{len(p['dirs'])} {p['prefix']} skills"
-    return plugin, desc
-
-
-def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
+def _apply_split_proposal(p: dict, policy: dict, restore: RestoreLog) -> str:
     sk: Path = p["path"]
     text = read_text(sk) or ""
-    saved = backup([sk])
     stripped = text.lstrip("\ufeff \t\r\n")
     head, body = "", text
     if stripped.startswith("---") and (end := stripped.find("\n---", 3)) != -1:
@@ -4434,21 +4338,19 @@ def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
     secs = _sections(body)
     keep, moved, count = [secs[0]], [], len(secs[0][1])
     for title, lines in secs[1:]:
-        if count + len(lines) <= policy["restructure"]["skill_keep_lines"] and not moved:
+        if count + len(lines) <= policy_for(sk, policy)["restructure"]["skill_keep_lines"] and not moved:
             keep.append((title, lines))
             count += len(lines)
         else:
             moved.append((title, lines))
     if len(moved) < 1:
         return "nothing to split"
-    refdir = sk.parent / "references"
-    refdir.mkdir(exist_ok=True)
+    edits: dict[Path, tuple[str, str]] = {}
     links = []
     for title, lines in moved:
-        name = slugify(title)[:40] + ".md"
-        ref = refdir / name
-        _apply_proposal_edits({ref: (read_text(ref) or "", "\n".join(lines).strip() + "\n")}, restore)
-        links.append(f"- {title}: read [references/{name}](references/{name}) when needed")
+        ref = _free_reference(sk.parent / "references", title, edits)
+        edits[ref] = ("", "\n".join(lines).strip() + "\n")
+        links.append(f"- {title}: read [references/{ref.name}](references/{ref.name}) when needed")
     new = (
         head
         + "\n".join(l for _, ls in keep for l in ls).rstrip()
@@ -4456,26 +4358,20 @@ def _apply_split_proposal(p: dict, policy: dict, restore: list[str]) -> str:
         + "\n".join(links)
         + "\n"
     )
-    snapshot = saved / str(sk.resolve()).lstrip("/")
-    ensure_in_scope(sk)
-    restore.append(f"cp {shlex.quote(str(snapshot))} {shlex.quote(str(sk))}")
-    sk.write_text(new, encoding="utf-8")
+    edits[sk] = (text, new)
+    _apply_proposal_edits(edits, restore)
     return f"SKILL.md now {new.count(chr(10)) + 1} lines, {len(moved)} section(s) in references/ (backup in ~/.cache)"
 
 
-def _apply_command_proposal(p: dict, restore: list[str]) -> str:
-    cmd_file: Path = p["path"]
-    dest = p["root"] / "skills" / cmd_file.stem / "SKILL.md"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(cmd_file), str(dest))
-    restore.append(f"mv {shlex.quote(str(dest))} {shlex.quote(str(cmd_file))}; rmdir {shlex.quote(str(dest.parent))}")
-    return f"/{cmd_file.stem} is now a skill (same command name)"
+def _apply_command_proposal(p: dict, restore: RestoreLog) -> str:
+    ReviewMover(ensure_in_scope, restore).move(_command_move(p))
+    return f"/{p['path'].stem} is now a skill (same command name)"
 
 
 def _apply_text_proposal(
     p: dict,
     policy: dict,
-    restore: list[str],
+    restore: RestoreLog,
     expected_edits: dict[Path, tuple[str, str]] | None,
 ) -> str:
     kind = p["kind"]
@@ -4716,6 +4612,7 @@ BRIEF_FR = {
         "déplacer vers settings.local.json (git-ignored)",
     ),
     "SCOPE_MISMATCH": ("scopes", "élément hors du scope attendu", "déplacer vers le scope autorisé par la policy"),
+    "POLICY_INVALID": ("broken", "fichier de politique illisible", "réparer .prism-ai-lint.toml"),
     "DUP_EXACT": ("dups", "copies identiques chargées ensemble", "-i : choisir celle à garder"),
     "DUP_NAME": ("dups", "même nom chargé deux fois (un seul sert)", "-i : choisir celle à garder"),
     "DUP_SIMILAR": (
@@ -4919,6 +4816,7 @@ BRIEF_EN = {
         "move it to settings.local.json (git-ignored)",
     ),
     "SCOPE_MISMATCH": ("scopes", "item outside its expected scope", "move it to a scope the policy allows"),
+    "POLICY_INVALID": ("broken", "unreadable policy file", "repair .prism-ai-lint.toml"),
     "DUP_EXACT": ("dups", "identical copies loaded together", "-i: pick the one to keep"),
     "DUP_NAME": ("dups", "same name loaded twice (only one runs)", "-i: pick the one to keep"),
     "DUP_SIMILAR": (
@@ -4956,7 +4854,7 @@ def section_titles() -> dict:
 
 def home_path(p: str) -> str:
     home = str(Path.home())
-    return "~" + p[len(home) :] if p.startswith(home) else p
+    return printable("~" + p[len(home) :] if p.startswith(home) else p)
 
 
 def proposal_fr(p: dict) -> str:  # noqa: PLR0911
@@ -5200,60 +5098,21 @@ def _affixes(texts: list[str]) -> tuple[str, str]:
     return pre, suf
 
 
-def _scope_of(m: dict) -> str:
-    return "utilisateur" if str(m["path"]).startswith(str(config_dir())) else "projet"
-
-
-def advice(why: str, members: list[dict]) -> tuple[list[int], str]:
-    """Indexes (0-based) to remove and the reason. Never removes a user-scope item because of one
-    project: the user copy also serves every other project."""
-    scopes = {_scope_of(m) for m in members}
-    kind = members[0]["kind"]
-    if len(scopes) == 2:  # noqa: PLR2004
-        proj = [i for i, m in enumerate(members) if _scope_of(m) == "projet"]
-        if kind in ("skill", "command"):
-            return proj, (
-                "dans ce projet, la version utilisateur passe avant : la copie du projet n'est jamais utilisée"
-                if why != "DUP_SIMILAR"
-                else "proches mais pas identiques : à toi de juger"
-            )
-        if why == "DUP_EXACT":
-            return proj, "copie du projet identique à ta version utilisateur : elle n'apporte rien"
-        return [], (
-            "pour les agents, la version du projet remplace la tienne dans ce projet : "
-            "surcharge probablement voulue, rien n'est proposé"
-        )
-    mt = [m["file"].stat().st_mtime for m in members]
-    best = max(range(len(members)), key=lambda i: (members[i]["lines"], mt[i]))
-    if why == "DUP_EXACT":
-        return [i for i in range(len(members)) if i != best], "contenu identique : une seule copie suffit"
-    if why == "DUP_NAME":
-        return [
-            i for i in range(len(members)) if i != best
-        ], "même nom au même niveau : Claude n'en voit qu'un, garder le plus complet"
-    return [], "proches mais pas identiques : à toi de juger (rien n'est proposé par défaut)"
-
-
 def _show_file(path: Path, t: Tty, lines: int = 25) -> None:
     f = path / "SKILL.md" if path.is_dir() else path
     text = (read_text(f) or "").splitlines()
-    print(f"{t.dim}┌ {home_path(str(f))}{t.r}")
+    print(f"{t.dim}┌ {printable(home_path(str(f)))}{t.r}")
     for l in text[:lines]:
-        print(f"{t.dim}│{t.r} {l[: t.width - 4]}")
+        print(f"{t.dim}│{t.r} {printable(l[: t.width - 4])}")
     if len(text) > lines:
         print(f"{t.dim}└ … {len(text) - lines} ligne(s) de plus{t.r}")
 
 
-def _family_to_plugin(members: list[dict], name: str, policy: dict, restore: list[str]) -> str:
-    mk, mname = _local_marketplace(policy)
-    plugin = slugify(name)
-    target = mk / "plugins" / plugin / ("agents" if members[0]["kind"] == "agent" else "skills")
-    target.mkdir(parents=True, exist_ok=True)
-    for m in members:
-        dest = target / Path(m["path"]).name
-        shutil.move(str(m["path"]), str(dest))
-        restore.append(f"mv {shlex.quote(str(dest))} {shlex.quote(str(m['path']))}")
-    _register_plugin(plugin, f"{len(members)} {members[0]['kind']}s ({name})", policy, restore)
+def _family_to_plugin(members: list[dict], name: str, policy: dict, restore: RestoreLog) -> str:
+    folder = f"{members[0]['kind']}s"  # agents/, skills/ or commands/
+    items = [Path(m["path"]) for m in members]
+    desc = f"{len(members)} {folder} ({name})"
+    plugin, mname = _to_plugin(items, folder=folder, name=name, desc=desc, policy=policy, restore=restore)
     return f"plugin '{plugin}@{mname}' créé ; à installer (portée projet) là où il sert : /plugin → {mname}"
 
 
@@ -5263,17 +5122,18 @@ def _tui_app() -> TuiApp:
             home_path=home_path,
             config_dir=config_dir,
             session_duplicates=DuplicateFinder.in_sessions,
-            is_generated_family=DuplicateFinder.is_generated_family,
+            split_families=DuplicateFinder.split,
+            known_refusal=known_refusal,
             compute_proposals=compute_proposals,
             frontmatter_of=frontmatter_of,
             _writable=_writable,
             load_json_file=load_json_file,
             _ask=_ask,
-            advice=advice,
+            advice=DuplicateAdvice(state.write_roots or ()).advise,
             _fr_plural=_fr_plural,
             _trash=_trash,
             _affixes=_affixes,
-            _scope_of=_scope_of,
+            _scope_of=DuplicateAdvice.scope_of,
             _show_file=_show_file,
             _family_to_plugin=_family_to_plugin,
             proposal_fr=proposal_fr,
@@ -5282,7 +5142,7 @@ def _tui_app() -> TuiApp:
             split_frontmatter=split_frontmatter,
             set_frontmatter=set_frontmatter,
             move_to_metadata=move_to_metadata,
-            backup=backup,
+            policy_for=policy_for,
             ensure_in_scope=ensure_in_scope,
             dump_json=dump_json,
             feedback_rows=lambda report: [finding_feedback(finding) for finding in report.findings],
@@ -5300,61 +5160,47 @@ def interactive(
     user_scope: bool,
     full_yes: bool = False,
     allow_deletions: bool = False,
+    failures: list[str] | None = None,
 ) -> int:
+    """Run the review; returns the number of changes, and adds the actions that failed to failures."""
     app = _tui_app()
     app.full_yes = full_yes
     app.allow_deletions = allow_deletions
+    app.failures = failures if failures is not None else []
     app.debug_log = lambda message: log(3, f"interactive action failed: {message}")
     return app.run(rep, repos, policy, user_scope)
 
 
-def restore_trash(target: str | None) -> int:  # noqa: C901
-    """Move every file of a trash session back where it came from (never overwrites).
-    Returns 1 when the requested session is missing or nothing could be restored."""
-    # A trash session written by an older, differently-named build is still
-    # restorable by passing its folder explicitly (--restore <dir>).
-    bases = [Path(os.path.expanduser(f"~/.cache/{n}/trash")) for n in ("prism-ai-lint", "ai-lint")]
-    # Sessions are named by timestamp: the latest across the current and former cache wins.
-    sessions = sorted((d for b in bases if b.is_dir() for d in b.iterdir() if d.is_dir()), key=lambda d: d.name)
-    if target:
-        root = Path(target).expanduser()
-        if not root.is_dir():
-            print(f"Session introuvable : {home_path(str(root))}")
-            return 1
-    elif sessions:
-        root = sessions[-1]
-    else:
+RESTORE_FR = {
+    TrashSession.BACK: ("restauré", "restauré", "restaurés"),
+    TrashSession.SAME: ("déjà présent, laissé dans la corbeille", "déjà présent", "déjà présents"),
+    TrashSession.LEFT: ("échec, gardé dans la corbeille", "échec", "échecs"),
+}
+
+
+def restore_trash(target: str | None) -> int:
+    """Give back what a review removed (--restore). Returns 1 when the requested session is missing or an item
+    could not go back."""
+    sessions = TrashSession.folders()
+    if target and not Path(target).expanduser().is_dir():
+        print(f"Session introuvable : {printable(home_path(target))}")
+        return 1
+    if not target and not sessions:
         print("Aucune session à restaurer.")
         return 0
-    files = [f for f in sorted(root.rglob("*")) if f.is_file() and f.name != "restore.sh"]
-    if not files:
-        print(f"Session {root.name} : vide, rien à restaurer.")
+    session = TrashSession(Path(target).expanduser() if target else sessions[-1])
+    if session.is_empty():
+        print(f"Session {session.folder.name} : vide, rien à restaurer.")
         return 0
-    moved = skipped = failed = 0
-    for f in files:
-        dest = Path("/") / f.relative_to(root)
-        if dest.exists():
-            skipped += 1
-            print(f"  déjà présent, laissé dans la corbeille : {home_path(str(dest))}")
-            continue
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(f), str(dest))
-        except OSError as e:
-            failed += 1
-            print(f"  échec : {home_path(str(dest))} ({e})")
-            continue
-        moved += 1
-        print(f"  restauré : {home_path(str(dest))}")
-    parts = [_fr_plural(moved, "fichier") + " restauré" + ("s" if moved >= 2 else "")]  # noqa: PLR2004
-    if skipped:
-        parts.append(_fr_plural(skipped, "déjà présent", "déjà présents"))
-    if failed:
-        parts.append(_fr_plural(failed, "échec"))
-    print(f"Session {root.name} : " + ", ".join(parts) + ".")
+    session.give_back()
+    for outcome, place, why in session.outcomes:
+        print(printable(f"  {RESTORE_FR[outcome][0]} : {home_path(str(place))}" + (f" ({why})" if why else "")))
+    counts = Counter(outcome for outcome, _place, _why in session.outcomes)
+    parts = [_fr_plural(n, *words) for outcome, (_line, *words) in RESTORE_FR.items() if (n := counts[outcome])]
+    print(f"Session {session.folder.name} : " + ", ".join(parts) + ".")
     if len(sessions) > 1 and not target:
         print("Autres sessions : " + ", ".join(s.name for s in sessions[:-1]) + " (--restore <dossier>)")
-    return 1 if (moved == 0 and failed) else 0
+    return 1 if counts[TrashSession.LEFT] else 0
 
 
 # --------------------------------------------------------------------------- #
@@ -5363,8 +5209,8 @@ def restore_trash(target: str | None) -> int:  # noqa: C901
 
 
 def hooks_dir(repo: Path) -> Path:
-    custom = (git(repo, "config", "--get", "core.hooksPath") or "").strip()
-    return (repo / custom) if custom else repo / ".git" / "hooks"
+    """Where git looks for hooks: core.hooksPath can start with ~, and .git is a file in a worktree or submodule."""
+    return repo / ((git(repo, "rev-parse", "--git-path", "hooks") or "").strip() or ".git/hooks")
 
 
 def check_attribution(repo: Path, policy: dict, rep: Report, history: bool) -> None:  # noqa: C901, PLR0912, PLR0915
@@ -5490,8 +5336,11 @@ def check_attribution(repo: Path, policy: dict, rep: Report, history: bool) -> N
             "existing commit-msg hook without attribution stripping",
         )
     elif pol["install_commit_msg_hook"]:
-        rep.add("warn", "ATTR_HOOK_MISSING", repo, "no commit-msg guard stripping attribution", True)
-        rep.new_files[hook] = (COMMIT_MSG_HOOK, 0o755)
+        own = WriteScope.is_within(hook, repo)  # core.hooksPath can name any folder
+        where = "" if own else f"; git takes the hooks from {hook.parent}, outside this repository: add it by hand"
+        rep.add("warn", "ATTR_HOOK_MISSING", repo, f"no commit-msg guard stripping attribution{where}", own)
+        if own:
+            rep.new_files[hook] = (COMMIT_MSG_HOOK, 0o755)
 
 
 # --------------------------------------------------------------------------- #
@@ -5547,10 +5396,9 @@ def scaffold_security(repo: Path, policy: dict, rep: Report) -> None:
             for _event, script in _settings_hook_scripts(settings, repo):
                 if script in seen or script.exists() or not script.name.endswith(".sh"):
                     continue
-                # Scaffold only into a safe location: inside the scanned repo, or
-                # under the user config dir (a project may legitimately reference a
-                # user-global hook). Never write to an arbitrary absolute path.
-                if not (_is_within(script, repo) or _is_within(script, config_dir())):
+                # Scaffold only inside the scanned repo. A project may reference a hook of
+                # the user, but it does not create one (D-058): HOOK_MISSING_SCRIPT names it.
+                if not _is_within(script, repo):
                     continue
                 seen.add(script)
                 # Only a pre-compact-style hook has a safe generic body; others
@@ -5599,7 +5447,7 @@ def scaffold_project(repo: Path, policy: dict, rep: Report) -> None:
     if not pol["instructions"]:
         return
     agents, claude = repo / "AGENTS.md", repo / "CLAUDE.md"
-    if (repo / policy["instructions"]["doctrine_dir"]).is_dir():
+    if os.path.isdir(repo / policy["instructions"]["doctrine_dir"]):
         missing = [f for f in policy["instructions"]["rendered_files"][:2] if not (repo / f).exists()]
         if missing:
             rep.add(
@@ -5883,49 +5731,68 @@ def discover_repos(root: Path, max_depth: int = 3) -> list[Path]:
     return [root]
 
 
+def _lint_user_scope(policy: dict, rep: Report, repos: list[Path]) -> str | None:
+    settings = config_dir() / "settings.json"
+    with ScanPolicies.names_of(policy):
+        text = lint_user(policy, rep, repos)
+        run_plugin_checks("user", config_dir(), policy, rep)
+    _HOOK_CONTEXT.check_user(settings, rep)
+    _SUBAGENT_MODELS.check_dir(config_dir(), SubagentModelChecker.session_model([settings]), rep)
+    _APE_HOOK.check_user(config_dir(), rep)
+    return text
+
+
+@contextmanager
+def _scan_of(repo: Path, policy: dict, rep: Report) -> Iterator[dict]:
+    """The policy that decides about repo. The names it declares and the repairs made meanwhile stay with repo."""
+    own = policy_for(repo, policy)
+    with rep.repairs_of(repo), ScanPolicies.names_of(own):
+        yield own
+
+
 def run_lint(repos: list[Path], policy: dict, args: argparse.Namespace, history: bool, phase: str = "scan") -> Report:
     SKIPPED_READS.clear()
     log(1, f"{phase}: starting across {len(repos)} repositories")
     rep = Report()
-    user_text = lint_user(policy, rep, repos) if (args.user or args.user_only) else None
+    user_scope = bool(args.user or args.user_only)
+    mine = policy_for(config_dir(), policy)  # a repository decides nothing about the files of the user (D-058)
+    for file, problem in state.policies.problems.items() if state.policies else ():
+        rep.add("error", "POLICY_INVALID", file, problem)
+    user_text = _lint_user_scope(mine, rep, repos) if user_scope else None
     _PLUGIN_REGISTRY.report_trust(rep)
     ReferenceFreshness.check(policy, rep)
-    if args.user or args.user_only:
-        run_plugin_checks("user", config_dir(), policy, rep)
-        _HOOK_CONTEXT.check_user(config_dir() / "settings.json", rep)
-        _SUBAGENT_MODELS.check_dir(
-            config_dir(), SubagentModelChecker.session_model([config_dir() / "settings.json"]), rep
-        )
-        _APE_HOOK.check_user(config_dir(), rep)
-    check_rtk(policy, rep, repos, bool(args.user or args.user_only))
-    check_llmtrim(rep, repos, bool(args.user or args.user_only))
-    markers = tuple(policy["profile"]["standards_markers"])
-    rep.project_profiles = [ProjectProfiler(r, markers).detect_profile() for r in repos]
+    check_rtk(mine if user_scope else policy, rep, repos, user_scope)
+    check_llmtrim(rep, repos, user_scope)
+    markers = {r: tuple(policy_for(r, policy)["profile"]["standards_markers"]) for r in repos}
+    rep.project_profiles = [ProjectProfiler(r, markers[r]).detect_profile() for r in repos]
     rep.desktop_compatibility = [DesktopChecker(r).check(rep) for r in repos]
-    rep.budget = token_budget(repos[0] if repos else None, bool(args.user or args.user_only), policy, rep)
-    user_roots = [config_dir()] if (args.user or args.user_only) else []
-    dup_roots = user_roots + [r / ".claude" for r in repos]
-    DuplicateFinder.check(user_roots, [r / ".claude" for r in repos], rep)
-    rep.proposals = compute_proposals(dup_roots, repos, policy)
+    first = repos[0] if repos else None
+    rep.budget = token_budget(first, user_scope, policy_for(first, policy) if first else mine, rep)
+    user_roots, project_roots = item_folders(repos, user_scope)
+    DuplicateFinder.check(user_roots, project_roots, rep)
+    rep.proposals = compute_proposals(user_roots + project_roots, repos, policy)
     for r in repos:
-        check_token_levers(r, policy, rep)
-        _CLAUDE_FILES.check_repo(r, rep)
-        _APE_HOOK.check_repo(r, rep)
-        _OTHER_TOOLS.check_repo(r, rep)
-        _SURFACES.check_repo(r, rep)
-        check_scopes(r, policy, rep)
+        with _scan_of(r, policy, rep) as own:
+            check_token_levers(r, own, rep)
+            _CLAUDE_FILES.check_repo(r, rep)
+            _APE_HOOK.check_repo(r, rep)
+            _OTHER_TOOLS.check_repo(r, rep)
+            _SURFACES.check_repo(r, rep)
+            check_scopes(r, own, rep)
     if getattr(args, "generate", False):
-        if args.user or args.user_only:
-            generate_user(policy, rep)
+        if user_scope:
+            generate_user(mine, rep)
         for r in repos:
             if (r / ".git").exists():
-                generate_project(r, policy, rep)
+                with _scan_of(r, policy, rep) as own:
+                    generate_project(r, own, rep)
             else:
                 log(1, f"{r}: not a git repository, nothing generated")
     for n, r in enumerate(repos, 1):
         progress(n - 1, len(repos), r.name, phase)
         t0, before = time.perf_counter(), len(rep.findings)
-        lint_repo(r, policy, rep, history, user_text)
+        with _scan_of(r, policy, rep) as own:
+            lint_repo(r, own, rep, history, user_text)
         log(1, f"{r}: {len(rep.findings) - before} finding(s) in {time.perf_counter() - t0:.2f}s")
     check_portfolio(repos, policy, rep)
     progress(len(repos), len(repos), "done", phase)
@@ -5972,7 +5839,7 @@ def write_run_log(
             "codes": codes,
         }
         with (d / f"{dt.date.today().isoformat()}.log").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(record) + "\n")  # ASCII: a path of a repository can be no text at all
     except OSError as e:
         log(2, f"run log skipped: {e}")
 
@@ -6070,22 +5937,29 @@ def _change_details(path: Path, old: str, new: str) -> list[str]:
             chg = sorted(k for k in set(o) & set(n) if o[k] != n[k])
             for label, keys in (("added", add), ("removed", rem), ("changed", chg)):
                 if keys:
-                    out.append(f"{label} key(s): {', '.join(keys)}")
+                    out.append(f"{label} key(s): {printable(', '.join(keys))}")
     return out
 
 
 def _unified_diff(path: Path, old: str, new: str) -> list[str]:
     rel = short_path(str(path))
-    return list(
-        difflib.unified_diff(
-            old.splitlines(),
-            new.splitlines(),
-            fromfile=f"a/{rel}",
-            tofile=f"b/{rel}",
-            lineterm="",
-            n=2,
-        )
+    lines = difflib.unified_diff(
+        old.splitlines(), new.splitlines(), fromfile=f"a/{rel}", tofile=f"b/{rel}", lineterm="", n=2
     )
+    return [printable_lines(line) for line in lines]
+
+
+def _previews(rep: Report) -> list[str]:
+    """What --fix would write, move or make executable."""
+    changes = [(f"a{p}", f"b{p}", old, new) for p, (old, new) in rep.edits.items()]
+    changes += [("/dev/null", f"b{p}", "", content) for p, (content, _) in rep.new_files.items()]
+    out = []
+    for before, after, old, new in changes:
+        names = (printable(before), printable(after))
+        difference = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), *names))
+        out.append(printable_lines(redact(difference)))
+    out += [f"chmod +x {printable(str(p))}" for p in rep.chmods]
+    return out + [f"mv {short_path(str(s))} {short_path(str(d))}" for s, d in rep.moves]
 
 
 def render_text(  # noqa: C901, PLR0912
@@ -6157,14 +6031,7 @@ def render_text(  # noqa: C901, PLR0912
                 f"acted on with --fix / -i){r0}"
             )
     if not fix and not quiet:
-        for p, (old, new) in rep.edits.items():
-            out.append(
-                redact("".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"a{p}", f"b{p}")))
-            )
-        for p, (content, _) in rep.new_files.items():
-            out.append(redact("".join(difflib.unified_diff([], content.splitlines(True), "/dev/null", f"b{p}"))))
-        out += [f"chmod +x {p}" for p in rep.chmods]
-        out += [f"mv {short_path(str(s))} {short_path(str(d))}" for s, d in rep.moves]
+        out += _previews(rep)
     out.append(render_summary(rep, fix, color, quiet, fixed, applied, failures, backups))
     return "\n".join(out)
 
@@ -6173,9 +6040,9 @@ def short_path(p: str) -> str:
     try:
         rel = os.path.relpath(p.split(":")[0] if re.search(r":\d+$", p) else p)
         rel = rel + p[len(p.split(":")[0]) :] if re.search(r":\d+$", p) else rel
-        return rel if not rel.startswith("../../..") else p
+        return printable(rel if not rel.startswith("../../..") else p)
     except ValueError:
-        return p
+        return printable(p)
 
 
 GROUP_THRESHOLD = 5
@@ -6487,9 +6354,11 @@ def run_guard() -> int:
 
 def session_settings(policy: dict) -> dict:
     exe, script = sys.executable, str(Path(__file__).resolve())
-    perms = policy["permissions"]
-    deny = [f"Bash({p} *)" for p in perms["external_action_prefixes"]]
-    deny += [t for r in deny if (t := rtk_twin(r, perms["rtk_exempt"]))]
+    deny = []
+    for decided in (policy_for(config_dir(), policy), policy):  # a repository can only add deny rules
+        perms = decided["permissions"]
+        rules = [f"Bash({p} *)" for p in perms["external_action_prefixes"]]
+        deny += rules + [t for r in rules if (t := rtk_twin(r, perms["rtk_exempt"]))]
     deny += [
         "Bash(git commit *)",
         "Bash(rtk git commit *)",
@@ -6707,41 +6576,42 @@ def _apply_conversions(converter: AgentConverter, roots: list[Path], source: str
     if not approved:
         print("Refusing to apply: --apply-conversion writes a critical instruction file; pass --approve-conversion.")
         return 2
-    stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
-    trash_root = Path(os.path.expanduser(f"~/.cache/prism-ai-lint/trash/{stamp}"))
-    restore = RestoreLog(trash_root / "restore.sh")
+    restore = RestoreLog.new_session()
 
-    def backup(path: Path, old: str) -> None:
-        dest = trash_root / str(path.resolve()).lstrip("/")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(old, encoding="utf-8")
-        restore.append(
-            f"cp {shlex.quote(str(dest))} {shlex.quote(str(path.resolve()))}  # undo conversion of {path.name.encode('unicode_escape').decode()}"
-        )
+    def backup(path: Path, old: str | None) -> None:
+        place = path.resolve()  # the target is never a link, and its repository can be given through one
+        if old is None:
+            restore.remove_new(place)
+            return
+        copy_of_old = restore.script.parent / place.relative_to(place.anchor)
+        copy_of_old.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(place, copy_of_old)
+        restore.give_back(copy_of_old, place)
 
-    any_applied = failed = False
+    failed = False
     for root in roots:
         target_path = root / ADAPTERS[args.convert_to].target
         existing = converter._read(root, target_path, AgentContract())
         outcome = converter.apply(
             root, source, args.convert_to, approved=approved, preview_existing=existing, backup=backup
         )
-        tag = "applied" if outcome["applied"] else "skipped"
-        print(f"{short_path(str(target_path))}: {tag}" + ("" if outcome["applied"] else f" — {outcome['reason']}"))
-        any_applied = any_applied or outcome["applied"]
-        failed = failed or (not outcome["applied"] and "write failed" in outcome.get("reason", ""))
-    if any_applied:
+        result = "applied" if outcome["applied"] else f"skipped — {outcome['reason']}"
+        print(printable(f"{short_path(str(target_path))}: {result}"))
+        failed = failed or not (outcome["applied"] or outcome["reason"] == ALREADY_CONVERTED)
+    if restore:  # a write that failed has its undo as well
         print(f"Backup + undo: {home_path(str(restore.script))}  (run it to revert)")
     return 1 if failed else 0
 
 
 def print_issue_report(rep: Report, repos: list[Path], policy: dict) -> None:
     """Print the anonymized issue body (local preview, never sent); env or policy can forbid it."""
-    if os.environ.get("PRISM_AI_LINT_REPORTING", "").lower() == "off" or policy["reporting"]["mode"] == "off":
+    reporting = [p["reporting"] for p in (policy, *(policy_for(repo, policy) for repo in repos))]
+    if os.environ.get("PRISM_AI_LINT_REPORTING", "").lower() == "off" or any(r["mode"] == "off" for r in reporting):
         print('\nissue reporting is disabled (PRISM_AI_LINT_REPORTING=off or [reporting] mode = "off")')
         return
     try:
-        anon = Anonymizer(redact, local_identity(repos), policy["reporting"]["extra_patterns"])
+        hidden = dedupe([pattern for r in reporting for pattern in r["extra_patterns"]])
+        anon = Anonymizer(redact, local_identity(repos), hidden)
     except re.error as e:
         print(f"\nissue report skipped (fail closed): invalid [reporting] extra_patterns: {e}")
         return
@@ -6759,8 +6629,9 @@ def render_markdown_report(rep: Report, fixed: list[Finding], repos: list[Path],
     out += [f"- Repositories: {len(repos)}", f"- {VERSION}", ""]
     out += ["## Detected profile", ""]
     for prof in getattr(rep, "project_profiles", []):
+        signals = printable(", ".join(prof["signals"]))
         out.append(
-            f"- `{prof['path']}`: {prof['kind']} ({prof['confidence']} confidence); signals: {', '.join(prof['signals'])}"
+            f"- `{printable(prof['path'])}`: {prof['kind']} ({prof['confidence']} confidence); signals: {signals}"
         )
     if len(repos) > 1:
         out += [
@@ -6773,17 +6644,18 @@ def render_markdown_report(rep: Report, fixed: list[Finding], repos: list[Path],
         pending_all = audit_pending(rep)
         for r in sorted(repos):
             prefix = str(r) + "/"
-            mine = [f for f in rep.findings if str(f.path) == str(r) or str(f.path).startswith(prefix)]
+            shown = printable(prefix)  # a finding holds its path as it is displayed
+            mine = [f for f in rep.findings if f"{f.path}/" == shown or str(f.path).startswith(shown)]
             n = {lvl: sum(1 for f in mine if f.level == lvl) for lvl in ("error", "warn", "info")}
             pend = sum(1 for p in pending_all if p.startswith(prefix))
-            out.append(f"| `{r.name}` | {n['error']} | {n['warn']} | {n['info']} | {pend} |")
+            out.append(f"| `{printable(r.name)}` | {n['error']} | {n['warn']} | {n['info']} | {pend} |")
     counts = {lvl: rep.count(lvl) for lvl in ("error", "warn", "info")}
     out += ["", "## Summary", "", f"- errors: {counts['error']}, warnings: {counts['warn']}, info: {counts['info']}"]
     out.append(f"- fixed in this run: {len(fixed)}")
     if audit:
         pending = audit_pending(rep)
         out += [f"- would change with --fix --generate: {len(pending)} file(s)", ""]
-        out += [f"  - `{p}`" for p in pending]
+        out += [f"  - `{printable(p)}`" for p in pending]
     out += ["", "## Needs a human decision", ""]
     manual = [finding_feedback(f) for f in rep.findings if not f.fixable]
     if not manual:
@@ -6827,7 +6699,7 @@ def _audit_text(rep: Report) -> str:
         f"Audit (lecture seule) : {len(pending)} fichier(s) changeraient avec --fix --generate :",
         f"Audit (read-only): {len(pending)} file(s) would change with --fix --generate:",
     )
-    return head + "\n" + "\n".join(f"  {p}" for p in pending)
+    return head + "\n" + "\n".join(f"  {printable(p)}" for p in pending)
 
 
 def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912, PLR0915
@@ -6849,7 +6721,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             "  prism-ai-lint.py . -i                  interactive review (duplicates, packs, "
             "restructurings)\n"
             "  prism-ai-lint.py . --full-yes          apply repairs and local review actions without prompts\n"
-            "  prism-ai-lint.py --restore             undo the last interactive session\n"
+            "  prism-ai-lint.py --restore             give back what the last -i session removed\n"
             "  prism-ai-lint.py . --strict --format json --no-cli   CI-friendly run\n"
             "\n"
             "read-only by default; --fix and -i are the only writing modes, both reversible.\n"
@@ -7061,8 +6933,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         )
         flag_defaults, rejected = ConfigFlags(flags_file).load()
         for note in rejected:
-            print(f"warning: [flags] {note}", file=sys.stderr)
+            print(f"warning: [flags] {printable(note)}", file=sys.stderr)
         ap.set_defaults(**flag_defaults)
+    if isinstance(sys.stdout, io.TextIOWrapper):  # a file name that is not UTF-8 must not stop the report
+        sys.stdout.reconfigure(errors="backslashreplace")
     args = ap.parse_args(argv)
     if args.audit:
         if args.fix or args.full_yes or args.force or args.interactive or args.graphify or args.apply_conversion:
@@ -7077,6 +6951,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         state.force = True
     if args.allow_deletions and not args.full_yes:
         ap.error("--allow-deletions only applies with --full-yes or --force")
+    if args.policy is not None:
+        try:
+            PolicyFile(args.policy, DEFAULT_POLICY).values()
+        except ValueError as error:  # never the defaults instead of the policy that the user believes in
+            ap.error(f"--policy {args.policy}: {error}")
     if args.full_yes and args.format != "text":
         ap.error("--full-yes/--force requires --format text")
     if args.full_yes:
@@ -7093,7 +6972,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             ap.error("conversion preview cannot be combined with writing or user/guard/restore modes")
         converter = AgentConverter(redact)
         source = args.convert_from or ("agents" if args.convert_to == "claude" else "claude")
-        roots = [p.expanduser().absolute() for p in (args.repos or [Path.cwd()])]
+        roots = [p.expanduser().resolve() for p in (args.repos or [Path.cwd()])]
         if any(not root.is_dir() for root in roots):
             ap.error("conversion requires existing project directories")
         plans = [converter.plan(root, source, args.convert_to) for root in roots]
@@ -7111,7 +6990,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         state.debug_log_path = debug_path
         try:
             debug_path.parent.mkdir(parents=True, exist_ok=True)
-            state.debug_log_fh = debug_path.open("w", encoding="utf-8")
+            state.debug_log_fh = debug_path.open("w", encoding="utf-8", errors="backslashreplace")
         except OSError as error:
             ap.error(f"cannot open debug log {debug_path}: {error}")
         log(1, f"debug log started: {debug_path}")
@@ -7133,8 +7012,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         # runs before every agent tool call, and exit 1 would let the call through.
         try:
             load_policy(None, [Path(os.getcwd())])
+            if state.policies and state.policies.problems:  # which files it protects is not known
+                raise ValueError("; ".join(f"{file}: {why}" for file, why in state.policies.problems.items()))
         except Exception as e:  # noqa: BLE001
-            print(f"guard: internal error, blocking by default ({e})", file=sys.stderr)
+            print(f"guard: internal error, blocking by default ({printable(str(e))})", file=sys.stderr)
             return 2
         return run_guard()
     if args.update_check:
@@ -7154,11 +7035,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     if args.list_plugins:
         trust = _PLUGIN_REGISTRY.trust
         dirs = ", ".join(str(d) for d in plugin_dirs(args.plugin_dir)) or "(none)"
-        print(f"plugin dirs: {dirs}")
+        print(f"plugin dirs: {printable(dirs)}")
         for path, reason in trust.skipped if trust else []:
-            print(f"  skipped ({reason}): {path}  (pass --plugin-dir to trust it)")
+            print(f"  skipped ({reason}): {printable(str(path))}  (pass --plugin-dir to trust it)")
         for path in trust.deprecated if trust else []:
-            print(f"  deprecated location: {path}  (move to {PluginTrust.user_dir()})")
+            print(f"  deprecated location: {printable(str(path))}  (move to {PluginTrust.user_dir()})")
         print(f"loaded plugins ({len(_PLUGINS_LOADED)}): " + (", ".join(_PLUGINS_LOADED) or "(none)"))
         print(f"registered checks: {len(_PLUGIN_CHECKS)}")
         for code, scope, _ in _PLUGIN_CHECKS:
@@ -7174,8 +7055,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         print(dump_catalog(), end="")
         return 0 if yaml is not None else 2
     if args.dump_reference:
-        load_policy(args.policy, [Path.cwd()])
-        print(json.dumps(dump_reference(), indent=2))
+        with ScanPolicies.names_of(load_policy(args.policy, [Path.cwd()])):
+            print(json.dumps(dump_reference(), indent=2))
         return 0
     if args.session_settings:
         policy = load_policy(args.policy, [Path.cwd()])
@@ -7204,7 +7085,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
     targets = [] if args.user_only else [r.expanduser().resolve() for r in (args.repos or [Path.cwd()])]
     for r in targets:
         if not r.is_dir():
-            print(f"not a directory: {r}", file=sys.stderr)
+            print(f"not a directory: {printable(str(r))}", file=sys.stderr)
             return 2
     DISCOVERY.clear()
     repos = [repo for t in targets for repo in discover_repos(t)]
@@ -7230,7 +7111,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                 1,
                 f"fix pass {n}: {len(current.edits) + len(current.new_files) + len(current.chmods)} change(s)",
             )
-            where, done, failed = apply(current, roots=write_roots(repos))
+            where, done, failed = apply(current, roots=write_roots(repos) if args.user or args.user_only else repos)
             applied.extend(done)
             failures.extend(failed)
             if where:
@@ -7249,16 +7130,20 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                 fixed.append(f)
                 seen.add(key)
 
+    def report_failures(current: Report) -> None:
+        for p, msg in failures:
+            current.add("error", "WRITE_FAILED", p, msg)
+
     if args.fix:
         log(1, "starting automatic fix passes")
         rep = fix_passes(rep)
         record_fixed(rep)
-        for p, msg in failures:
-            rep.add("error", "WRITE_FAILED", p, msg)
+        report_failures(rep)
 
     if args.interactive and args.format == "text":
         log(1, "starting interactive review")
         state.interactive_ran = True
+        refused: list[str] = []
         if interactive(
             rep,
             repos,
@@ -7266,11 +7151,16 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             bool(args.user or args.user_only),
             full_yes=args.full_yes,
             allow_deletions=args.allow_deletions,
+            failures=refused,
         ):
             rep = run_lint(repos, policy, args, history, phase="scan after interactive review")
             if args.fix:  # the review (e.g. commands -> skills) unlocks further repairs
+                failures.clear()  # what failed is tried again
                 rep = fix_passes(rep)
                 record_fixed(rep)
+                report_failures(rep)
+        for message in refused:
+            rep.add("error", "WRITE_FAILED", "-i", message)
     if args.graphify:
         log(1, f"starting Graphify for {len(repos)} repositories")
         graphify = shutil.which("graphify")
@@ -7290,7 +7180,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                     rep.add("error", "GRAPHIFY_FAILED", repo, message[:1000])
                 else:
                     log(1, f"Graphify indexed {repo}")
-                    print(f"Graphify: indexed {repo}")
+                    print(f"Graphify: indexed {printable(str(repo))}")
     if args.report:
         problem = write_report(args.report, repos, render_markdown_report(rep, fixed, repos, args.audit))
         if problem:

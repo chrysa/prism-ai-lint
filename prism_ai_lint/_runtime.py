@@ -7,14 +7,17 @@ import json
 import os
 import re
 import stat
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from prism_ai_lint.report import printable
+from prism_ai_lint.scan_git import ScanGit
+
 if TYPE_CHECKING:
     from prism_ai_lint.report import Report
+    from prism_ai_lint.scan_policies import ScanPolicies
 
 
 @dataclass
@@ -38,6 +41,7 @@ class RunState:
     generate: bool = False  # --generate: also propose a design contract outline (applied only after a review)
     critical_extra: tuple[str, ...] = ()  # [critical] extra_files: repo-relative paths that need validation
     write_roots: tuple[Path, ...] | None = None  # set by main(): the only folders -i may write into (D-051)
+    policies: ScanPolicies | None = None  # set by load_policy: who decides about what (D-058)
 
 
 state = RunState()
@@ -57,7 +61,7 @@ def log(level: int, msg: str, indent: int = 0) -> None:
         state.debug_log_fh.write(f"{timestamp} [{level}] {'  ' * indent}{msg}\n")
         state.debug_log_fh.flush()
     if state.verbosity >= level:
-        line = f"{'  ' * indent}{ {1: '·', 2: '»', 3: 'debug'}.get(level, '·') } {msg}"
+        line = f"{'  ' * indent}{ {1: '·', 2: '»', 3: 'debug'}.get(level, '·') } {printable(msg)}"
         print(f"\033[2m{line}\033[0m" if _COLOR_ERR else line, file=sys.stderr)
 
 
@@ -108,6 +112,14 @@ def json_section(data: dict, key: str) -> dict:
 
 def config_dir() -> Path:
     return Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
+
+
+def item_folders(repos: list[Path], user_scope: bool) -> tuple[list[Path], list[Path]]:
+    """The folders of skills, agents and commands to review: the one of the user, then those of the repositories.
+    The former can also be in a repository (linked dotfiles, a home under git): it is not listed a second time."""
+    user = [config_dir()] if user_scope else []
+    listed = [folder.resolve() for folder in user]
+    return user, [folder for repo in repos if (folder := repo / ".claude").resolve() not in listed]
 
 
 def strict_json(text: str) -> Any:
@@ -161,19 +173,7 @@ def lenient_json(raw: str) -> tuple[Any, bool]:  # noqa: C901
 
 def git(repo: Path, *args: str) -> str | None:
     log(3, "git -C " + str(repo) + " " + " ".join(args))
-    try:
-        res = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return res.stdout if res.returncode == 0 else None
+    return ScanGit(repo).output(*args)
 
 
 def is_ignored(repo: Path, rel: str) -> bool:
@@ -207,6 +207,8 @@ def _writable(path: Path) -> bool:
         # up to the skills root too (skills/<name> is often the link, not the file).
         probe = path
         for _ in range(6):
+            if probe == config_dir():  # the user may keep this folder elsewhere (dotfiles)
+                break
             if probe.is_symlink():
                 return False
             if probe.name in ("skills", "agents", "commands") or probe == probe.parent:

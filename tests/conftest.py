@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from prism_ai_lint._runtime import state
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "prism-ai-lint.py"
 
@@ -191,6 +193,14 @@ def _isolate_codex_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_run_state():
+    """main() sets the options of its run for the whole process: the next test starts without them."""
+    before = dict(vars(state))
+    yield
+    vars(state).update(before)
+
+
+@pytest.fixture(autouse=True)
 def _fixed_reference_date(monkeypatch):
     """Pin the date used for reference-data age (REFERENCE_STALE), here and in CLI subprocesses: 2026-12-26."""
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1798243200")
@@ -277,14 +287,14 @@ def sec_box(tmp_path, monkeypatch):
     def make_repo(files: dict[str, str], name: str = "repo") -> Path:
         return _make_git_repo(tmp_path / name, files)
 
-    def run(*args: str, stdin: str | None = None, timeout: float = 120):
+    def run(*args: str, stdin: str | None = None, timeout: float = 120, cwd: Path | None = None):
         proc = subprocess.run(
             _cli_command(*args),
             capture_output=True,
             text=True,
             input=stdin,
             env={**os.environ, **env_vars},
-            cwd=str(home),
+            cwd=str(cwd or home),
             timeout=timeout,
             check=False,
         )
@@ -301,3 +311,14 @@ def sec_box(tmp_path, monkeypatch):
 
     box.make_repo, box.run, box.snapshot = make_repo, run, snapshot
     return box
+
+
+@pytest.fixture
+def review(linter_module, sec_box, monkeypatch):
+    """review(files): a ReviewBox on a repository that holds these files."""
+    from review_box import ReviewBox
+
+    def build(files):
+        return ReviewBox(linter_module, sec_box, monkeypatch, files)
+
+    return build

@@ -21,6 +21,7 @@ from prism_ai_lint._reference import (
 )
 from prism_ai_lint._runtime import dedupe, log, read_text
 from prism_ai_lint.report import Report
+from prism_ai_lint.write_scope import WriteScope
 
 # Interpreters whose first non-flag argument is the script that actually runs.
 INTERPRETERS = frozenset(
@@ -49,6 +50,15 @@ class HookChecker:
             return None
         p = Path(token)
         return p if p.is_absolute() else base / p
+
+    @staticmethod
+    def make_executable(script: Path, base: Path, scope: str, rep: Report, finding: tuple[str, Path, str]) -> None:
+        """Report a script without its exec bit. The settings of a repository or a plugin (base) can name any file:
+        only its own scripts get the bit, never a private file of the user."""
+        own = scope == "user" or WriteScope.is_within(script, base)
+        rep.add("warn", *finding, own)
+        if own:
+            rep.chmods.append(script)
 
     def hook_script(self, h: dict, base: Path, scope: str) -> tuple[Path | None, bool]:
         """The file a command hook runs and whether an interpreter runs it (so no exec bit is needed).
@@ -239,14 +249,8 @@ class HookChecker:
                     rep.add("error", "HOOK_MISSING_SCRIPT", path, f"{event}: script not found: {script}")
                 else:
                     if not via_interpreter and not os.access(script, os.X_OK) and script not in rep.chmods:
-                        rep.add(
-                            "warn",
-                            "HOOK_NOT_EXECUTABLE",
-                            path,
-                            f"{event}: {script} is not executable",
-                            True,
-                        )
-                        rep.chmods.append(script)
+                        finding = ("HOOK_NOT_EXECUTABLE", path, f"{event}: {script} is not executable")
+                        self.make_executable(script, base, scope, rep, finding)
                     body = read_text(script) or ""
                     if (
                         event == "PreToolUse"

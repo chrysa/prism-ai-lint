@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 from typing import Any
+
+from prism_ai_lint.policy_file import PolicyFile
 
 # Only options that change what is reported or which external tools are probed. Anything
 # that writes, approves, widens the scope or loads code (fix, generate, interactive,
@@ -37,12 +38,11 @@ class ConfigFlags:
         self.path = path
 
     def load(self) -> tuple[dict[str, Any], list[str]]:
-        try:
-            with self.path.open("rb") as fh:
-                table = tomllib.load(fh).get("flags", {})
-        except FileNotFoundError:
+        if not self.path.exists():
             return {}, []
-        except (OSError, tomllib.TOMLDecodeError) as e:
+        try:
+            table = PolicyFile(self.path, {}).values().get("flags", {})
+        except ValueError as e:
             return {}, [f"{self.path}: ignored ({e})"]
         if not isinstance(table, dict):
             return {}, [f"{self.path}: [flags] must be a table"]

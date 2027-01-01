@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import pytest
 
 from prism_ai_lint.fix_applier import FixApplier
 from prism_ai_lint.report import Report
+from prism_ai_lint.whole_file import WholeFile
 
 
 @pytest.fixture
@@ -59,7 +59,7 @@ def test_new_file_that_appeared_is_left_to_the_next_pass(repo):
 def test_a_write_that_does_not_persist_is_a_failure(repo, monkeypatch):
     rep = Report()
     rep.edit(repo / "a.json", "{}\n", '{"a": 1}\n')
-    monkeypatch.setattr(Path, "write_text", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(WholeFile, "rewrite", lambda *args: None)
     _, applied, failures, changes = _run(rep, repo)
     assert applied == [] and changes == [] and "not persisted" in failures[0][1]
 

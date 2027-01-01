@@ -23,14 +23,26 @@ python3 prism-ai-lint.py . --convert-from claude --convert-to codex \
   --apply-conversion --approve-conversion
 ```
 
-- Without `--approve-conversion`, `--apply-conversion` refuses and exits non-zero.
+- Without `--approve-conversion`, `--apply-conversion` refuses with exit code 2.
 - The previous target content is backed up under `~/.cache/prism-ai-lint/trash/<stamp>/`
-  with a `restore.sh`, so the write is undoable.
+  with a `restore.sh`, so the write is undoable. For a new target, `restore.sh` removes it.
+  The undo is written first: when it cannot be written, neither is the target. A target that
+  was edited since is kept next to the script as `undone-1`; one that became a link since is
+  left alone (exit code 1).
+- A target that is a **link**, has several hard links, or cannot be read as UTF-8, is refused (exit code 1): the
+  write could leave the repository, and no backup would hold the previous content.
 - A **stale preview** is refused: if the target changed on disk since it was read,
-  nothing is written — re-run to see the new diff first.
+  nothing is written — re-run to see the new diff first. The source is read again at that moment:
+  an edit made to it after the preview is converted too.
+- A write that fails (a full disk, for instance) leaves the target as it was.
 - Application is **idempotent**: when the target already matches the conversion,
   nothing is written.
-- Unresolved diagnostics (conflicts, unmapped scope) block application until resolved.
+- Unresolved diagnostics (a linked, unreadable or missing source, unmapped scope) block
+  application until resolved. The message names the first one; the preview lists them all.
+- Every other refusal and every write error ends with **exit code 1**; a target that already matches
+  is a success. In a run over several repositories, one repository without a source is enough
+  for exit code 1.
+- A repository given through a link is resolved first; links inside the repository are not followed.
 
 | Ecosystem | Selected root sources | Proposed target |
 | --- | --- | --- |

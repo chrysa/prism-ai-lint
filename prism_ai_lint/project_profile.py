@@ -6,12 +6,12 @@ import json
 import re
 import shutil
 import stat
-import subprocess
 from pathlib import Path
 from typing import Any
 
 from prism_ai_lint._runtime import MAX_READ_BYTES
 from prism_ai_lint.desktop_checker import DesktopChecker
+from prism_ai_lint.scan_git import ScanGit
 
 WEB_DEPS = frozenset({"react", "next", "vue", "nuxt", "svelte", "@angular/core", "solid-js", "preact"})
 MOBILE_DEPS = frozenset({"react-native", "expo", "nativescript"})
@@ -192,19 +192,7 @@ class ProjectProfiler:
         return any((self.repo / n).exists() for n in names)
 
     def _git(self, *args: str) -> str | None:
-        try:
-            res = subprocess.run(
-                ["git", "-C", str(self.repo), *args],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=30,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        return res.stdout if res.returncode == 0 else None
+        return ScanGit(self.repo).output(*args)
 
     @staticmethod
     def _read_text(path: Path) -> str | None:
