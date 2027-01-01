@@ -7,7 +7,8 @@ records *why*. Newest first. Each entry: decision, why, and what would reverse i
 ## D-059 · A scan runs nothing that the repository names, and prints what its names hide
 Every git call goes through `GitRunner`, and those of a scan through `ScanGit`: file monitor and signature check off, no
 protocol allowed. Each name or text of a scanned file passes `printable` (one line) or `printable_lines` (a diff) before
-it reaches the terminal: a line break, an escape, an invisible or a direction mark shows as `?`. `home_path` and
+it reaches the terminal: a line break, an escape, an invisible or a direction mark, and a letter that shows nothing,
+appear as `?`. `home_path` and
 `short_path` do it by themselves. **Why:** the settings of a repository can name programs, which git starts for a mere
 question; a clone does not bring these settings, an archive or a shared folder does. A folder name could add a line of
 advice to the review. **Cost:** a partial clone is not completed during a scan, and some emoji show a `?`.
@@ -36,7 +37,10 @@ that ships the next link. `Report.repairs_of` notes the repository of each repai
 marketplace source, a hook command or `core.hooksPath` that names another folder gets a finding, not a write. Its policy
 file counts for that repository only (`ScanPolicies`): the first file found used to decide for the whole scan, so one
 repository could give another one an `allow` rule, or a baseline without `deny` rules. The files of the user, and what no
-single repository decides, follow `--policy`, a scanned home or config folder, else the built-in defaults.
+single repository decides, follow `--policy`, a scanned home or config folder, else the built-in defaults. An item of
+the user is only offered for removal in a group of the user alone: two short skills met through two longer ones of a
+repository, and one of them went. A file of a repository with several hard links is not written, since its other name can
+lie anywhere; the user's own files keep theirs.
 **Cost:** a link from one scanned repository into another one is refused too. **Reverse when:** never for the checks;
 the marketplace part can go once Claude Code offers its own way to park skills and agents.
 

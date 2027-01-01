@@ -991,6 +991,7 @@ def progress(done: int, total: int, label: str = "", phase: str = "scan") -> Non
     filled = int(width * done / total)
     bar = "█" * filled + "░" * (width - filled)
     end = "\n" if done >= total else ""
+    label = printable(label)
     lbl = (label[:40] + "…") if len(label) > 41 else label  # noqa: PLR2004
     print(
         f"\r\033[2m  {phase} [{bar}] {done}/{total} {lbl}\033[0m\033[K{end}",
@@ -5208,8 +5209,8 @@ def restore_trash(target: str | None) -> int:
 
 
 def hooks_dir(repo: Path) -> Path:
-    custom = (git(repo, "config", "--get", "core.hooksPath") or "").strip()
-    return (repo / custom) if custom else repo / ".git" / "hooks"
+    """Where git looks for hooks: core.hooksPath can start with ~, and .git is a file in a worktree or submodule."""
+    return repo / ((git(repo, "rev-parse", "--git-path", "hooks") or "").strip() or ".git/hooks")
 
 
 def check_attribution(repo: Path, policy: dict, rep: Report, history: bool) -> None:  # noqa: C901, PLR0912, PLR0915
@@ -5936,7 +5937,7 @@ def _change_details(path: Path, old: str, new: str) -> list[str]:
             chg = sorted(k for k in set(o) & set(n) if o[k] != n[k])
             for label, keys in (("added", add), ("removed", rem), ("changed", chg)):
                 if keys:
-                    out.append(f"{label} key(s): {', '.join(keys)}")
+                    out.append(f"{label} key(s): {printable(', '.join(keys))}")
     return out
 
 
@@ -6932,7 +6933,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         )
         flag_defaults, rejected = ConfigFlags(flags_file).load()
         for note in rejected:
-            print(f"warning: [flags] {note}", file=sys.stderr)
+            print(f"warning: [flags] {printable(note)}", file=sys.stderr)
         ap.set_defaults(**flag_defaults)
     if isinstance(sys.stdout, io.TextIOWrapper):  # a file name that is not UTF-8 must not stop the report
         sys.stdout.reconfigure(errors="backslashreplace")
@@ -6989,7 +6990,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
         state.debug_log_path = debug_path
         try:
             debug_path.parent.mkdir(parents=True, exist_ok=True)
-            state.debug_log_fh = debug_path.open("w", encoding="utf-8")
+            state.debug_log_fh = debug_path.open("w", encoding="utf-8", errors="backslashreplace")
         except OSError as error:
             ap.error(f"cannot open debug log {debug_path}: {error}")
         log(1, f"debug log started: {debug_path}")
@@ -7014,7 +7015,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
             if state.policies and state.policies.problems:  # which files it protects is not known
                 raise ValueError("; ".join(f"{file}: {why}" for file, why in state.policies.problems.items()))
         except Exception as e:  # noqa: BLE001
-            print(f"guard: internal error, blocking by default ({e})", file=sys.stderr)
+            print(f"guard: internal error, blocking by default ({printable(str(e))})", file=sys.stderr)
             return 2
         return run_guard()
     if args.update_check:

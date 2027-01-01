@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from review_box import ReviewBox, item, procedure, steps, twins
+from review_box import LOCKS, ReviewBox, item, procedure, steps, twins
 
 from prism_ai_lint.duplicate_advice import DuplicateAdvice
+from prism_ai_lint.duplicate_finder import DuplicateFinder
 
 LONG = "Long enough to be compared. " * 10
 
@@ -186,3 +187,50 @@ def test_a_name_without_latin_letters_is_asked_for(review, kind):
     with pytest.raises(OSError, match="name"):
         box.apply(proposal)
     assert box.tree() == before
+
+
+def _short_pair(name, body="Short body."):
+    return f"---\nname: {name}\ndescription: Same\n---\n{body}\n"
+
+
+def test_a_repository_gets_no_item_of_the_user_removed(review):
+    """Red on 6b04fe6: two short skills of the user met through two skills of the repository, and one of them went."""
+    names = ("alphaone", "bravotwo")
+    box = review({f".claude/skills/{name}/SKILL.md": _short_pair(name, LONG) for name in names})
+    for name in names:
+        own = box.cfg / "skills" / name / "SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_text(_short_pair(name))
+    removed = [path for group in box.advised() for path in group]
+    assert removed  # the copies of the repository still count
+    assert [path for path in removed if path.startswith(str(box.cfg))] == []
+
+
+def test_the_copies_of_the_user_alone_are_still_offered(review):
+    box = review({"README.md": "x\n"})
+    for name in ("a", "b"):
+        own = box.cfg / "skills" / name / "SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_text(item("same") + LONG)
+    assert [len(group) for group in box.advised()] == [1]
+
+
+def test_items_that_can_not_be_read_are_not_copies(review):
+    """Two texts that nobody could compare: none is offered."""
+    box = review(twins("a", "b"))
+    for name in ("a", "b"):
+        (box.claude / "skills" / name / "SKILL.md").write_bytes(b"---\nname: same\n---\n\xff" + name.encode())
+    members = DuplicateFinder.collect([box.claude])
+    assert len(members) == 2
+    assert DuplicateAdvice([box.repo]).advise("DUP_NAME", members)[0] == []
+
+
+@LOCKS
+def test_a_companion_that_can_not_be_read_counts_as_another_one(review):
+    box = review(twins("a", "b"))
+    for name in ("a", "b"):
+        (box.claude / "skills" / name / "data.bin").write_text("x")
+    assert [len(group) for group in box.advised()] == [1]
+    for name in ("a", "b"):
+        (box.claude / "skills" / name / "data.bin").chmod(0)
+    assert box.advised() == [[]]

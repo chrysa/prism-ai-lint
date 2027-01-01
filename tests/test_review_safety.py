@@ -3,6 +3,7 @@ and restore.sh gives the files back. Red on 00a9055."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 
@@ -10,6 +11,7 @@ import pytest
 from review_box import CROSSING, LOCKS, MARKETPLACE, OUTSIDE, PLUGINS, family, item, pack, procedure, skills, steps
 
 from prism_ai_lint.review_mover import ReviewMover
+from prism_ai_lint.review_writer import ReviewWriter
 
 DENY = b'"permissions": {"deny": ["Read(./.env)"]}'
 UNUSABLE = {
@@ -605,3 +607,32 @@ def test_a_refused_family_does_not_end_the_review(review):
     assert (box.claude / "parked" / "agents" / "kit-1.md").is_file()
     assert (box.claude / "parked" / "agents" / "fam-1.md").read_text() == "Older copy\n"
     assert (app.done["failed actions"], app.done["familles mises de côté"]) == (1, 1)
+
+
+def test_a_marketplace_name_that_leads_elsewhere_is_refused(review):
+    """The user has a marketplace of that name in another folder: the plugin would never be found."""
+    box = review(skills("kit"))
+    known = {"extraKnownMarketplaces": {"personal": {"source": {"source": "directory", "path": str(box.outside)}}}}
+    (box.cfg / "settings.json").write_text(json.dumps(known))
+    before = box.tree()
+    with pytest.raises(OSError, match="leads elsewhere"):
+        box.to_plugin("skill-family")
+    assert box.tree() == before
+
+
+@LOCKS
+def test_a_link_into_a_read_only_folder_is_refused_before_the_first_change(review):
+    """The link leads nowhere yet: its target is what the write makes."""
+    box = review({"CLAUDE.md": procedure("Release"), "locked/README.md": "x\n"})
+    place = box.claude / "skills" / "release" / "SKILL.md"
+    place.parent.mkdir(parents=True)
+    place.symlink_to(box.repo / "locked" / "SKILL.md")
+    (box.repo / "locked").chmod(0o555)
+    before = box.tree()
+    try:
+        with pytest.raises(PermissionError, match="read-only"):
+            ReviewWriter(box.module.ensure_in_scope, box.restore).write({place: ("", "new\n")})
+        assert box.tree() == before
+        assert not box.restore
+    finally:
+        (box.repo / "locked").chmod(0o755)

@@ -70,9 +70,12 @@ settings, its marketplace or its git config name. The links on the way to a targ
 lies in a repository, scanned or cloned into the config dir, must not lead out of it. The links in the user's own folders
 may lead to any scanned folder (dotfiles). Nothing is written through a link to another kind of file (a `SKILL.md` that
 leads to `settings.json`), and the text behind a linked `skill.md` is not copied. A file that changed since the scan is
-left untouched. A refused target is reported as `WRITE_FAILED`. The `-i` review and its proposals pass the same gate. An
+left untouched, and so is a file of a repository with several hard links: the other name would change too. A refused
+target is reported as `WRITE_FAILED`. The `-i` review and its proposals pass the same gate. An
 action of the review is checked as a whole before its first change (D-058): it never replaces an existing item, and never
-rewrites a settings file that it cannot read as a JSON object.
+rewrites a settings file that it cannot read as a JSON object. One kind of action leaves the repository on purpose: a
+pack or a family becomes a plugin of the user's local marketplace, which is not enabled. `-i` asks first; `--full-yes`
+accepts it.
 
 The policy file of a scanned repository decides about that repository only: its rules, thresholds and declared names,
 for the scan, `--fix`, `--generate` and `-i`. For the files of the user, and for what no single repository decides, the

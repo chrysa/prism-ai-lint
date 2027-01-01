@@ -63,9 +63,11 @@ class WriteScope:
             if not at_home and not any(target.is_relative_to(root.resolve()) for root in roots):
                 return f"resolves to {target}, outside the scanned folders; not written"
             bounds = [owner.resolve() if owner else None, *(cls._shipped_by(link, home, roots) for link in links)]
-            if all(bound is None or target.is_relative_to(bound) for bound in bounds):
-                return None
-            return f"resolves to {target}, outside its own repository; not written"
+            if not all(bound is None or target.is_relative_to(bound) for bound in bounds):
+                return f"resolves to {target}, outside its own repository; not written"
+            if target.is_file() and target.stat().st_nlink > 1 and cls._shipped_by(target, home, roots):
+                return "has several hard links, so another file would change as well; not written"
+            return None
         except (OSError, RuntimeError):
             return "cannot resolve the path (symlink loop?); not written"
 

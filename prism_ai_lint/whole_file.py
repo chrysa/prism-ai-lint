@@ -9,7 +9,8 @@ from pathlib import Path
 
 class WholeFile:
     """A file gets all of its new content, or stays as it was: neither a full disk nor Ctrl-C may cut the
-    configuration of an agent. It is written in place, so its mode, its owner and its hard links stay."""
+    configuration of an agent. It is written in place, so its mode, its owner and its hard links stay
+    (WriteScope refuses a file of a repository that has several)."""
 
     @staticmethod
     def encoded(path: Path, text: str) -> bytes:

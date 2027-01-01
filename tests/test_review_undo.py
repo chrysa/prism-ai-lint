@@ -399,3 +399,52 @@ def test_restore_says_when_a_place_holds_something_else(review, capsys):
     assert (box.claude / "skills" / "kit-1" / "SKILL.md").read_text() == "MINE\n"
     assert len(list(box.trash.rglob("SKILL.md"))) == 1
     assert "1 échec" in capsys.readouterr().out
+
+
+# ---- what stands in the way of an undo
+
+
+@LOCKS
+def test_a_move_waits_for_the_change_made_inside_the_item_since(review, capfd):
+    """Back at its place, the item would leave the later change without the file that it is about."""
+    box = review(skills("kit"))
+    before = box.files()
+    box.to_plugin("skill-family")
+    (skill,) = box.cfg.glob("local-marketplace/plugins/*/skills/kit-1/SKILL.md")
+    box.module._apply_proposal_edits({skill: (skill.read_text(), item("kit-1", "Shorter"))}, box.restore)
+    skill.chmod(0o444)
+    assert box.undo() == 1
+    assert skill.is_file()
+    assert "until a later change" in capfd.readouterr().err
+    skill.chmod(0o644)
+    assert box.undo() == 0
+    assert box.files() == before
+
+
+def test_undo_makes_and_removes_no_folder_behind_a_link(review):
+    """The folder above was replaced by a link since."""
+    box = review({"x.md": "x\n"})
+    behind, link = box.outside / "behind", box.repo / "link"
+    (behind / "made").mkdir(parents=True)
+    box.restore.make_again(link / "again", 0o755)
+    box.restore.remove_new(box.repo / "absent.md", [link / "made"])
+    link.symlink_to(behind, target_is_directory=True)
+    assert box.undo() == 1
+    assert [path.name for path in behind.iterdir()] == ["made"]
+
+
+@LOCKS
+def test_a_file_that_can_not_be_read_does_not_go_to_another_disk(review):
+    """The copy would stop in the middle."""
+    box = review(skills("kit"))
+    shared_memory = Path("/dev/shm")
+    if not shared_memory.is_dir() or shared_memory.stat().st_dev == box.repo.stat().st_dev:
+        pytest.skip("needs a second file system")
+    locked = box.claude / "skills" / "kit-1" / "data.bin"
+    locked.write_text("x")
+    locked.chmod(0)
+    with tempfile.TemporaryDirectory(dir=shared_memory) as other_disk:
+        with pytest.raises(PermissionError, match="can not be read"):
+            box.module._trash(box.claude / "skills" / "kit-1", Path(other_disk) / "trash", box.restore)
+        assert os.listdir(other_disk) == []
+    assert not box.restore

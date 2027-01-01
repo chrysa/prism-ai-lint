@@ -270,3 +270,45 @@ def test_fix_without_the_user_scope_can_not_write_into_the_folders_of_the_user(l
         linter_module.main()
     assert set(seen[0]) == {repo.resolve()}
     assert set(seen[-1]) == {repo.resolve(), sec_box.cfg, sec_box.home / ".codex"}
+
+
+def test_a_file_with_a_second_name_outside_is_left_alone(linter_module, sec_box):
+    """Red on 6b04fe6: a hard link is no link to follow, and the repair changed the file under both names."""
+    repo = sec_box.make_repo({"README.md": "x\n"})
+    text = put(sec_box.outside / "mine.md", "# Mine\n\nCo-" + "Authored-By: Claude <noreply@anthropic.com>\n")
+    script = put(sec_box.outside / "mine.sh", "#!/bin/sh\n", 0o600)
+    os.link(text, repo / "CLAUDE.md")
+    os.link(script, repo / "x.sh")
+    before = text.read_bytes()
+    done = sec_box.run(str(repo), "--fix", "--details", "--no-cli")
+    report = linter_module.Report()
+    report.chmods.append(repo / "x.sh")
+    _, applied, failures = linter_module.apply(report, roots=[repo])
+    assert text.read_bytes() == before
+    assert modes(script) == ["0o600"]
+    assert "hard links" in done.stdout + done.stderr
+    assert applied == []
+    assert "hard links" in failures[0][1]
+
+
+def test_a_file_of_the_user_can_have_several_names(sec_box):
+    """Dotfiles are sometimes kept that way, and the user made that link."""
+    settings = sec_box.cfg / "settings.json"
+    settings.write_text("{}")
+    os.link(settings, sec_box.outside / "settings.json")
+    assert WriteScope.refusal(settings, [sec_box.cfg]) is None
+
+
+@pytest.mark.parametrize("kind", ["home", "worktree"])
+def test_the_hook_goes_where_git_looks_or_nowhere(sec_box, kind):
+    """Red on 6b04fe6: a folder named ~ appeared in the repository, and a worktree had a failed write."""
+    repo = sec_box.make_repo({"CLAUDE.md": "# P\n"})
+    if kind == "home":
+        subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", "~/.githooks"], check=True)
+    else:
+        main, repo = repo, sec_box.root / "tree"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(repo)], check=True)
+    done = sec_box.run(str(repo), "--fix", "--details", "--no-cli")
+    assert not (repo / "~").exists()
+    assert "Not a directory" not in done.stdout + done.stderr
+    assert "outside this repository: add it by hand" in done.stdout + done.stderr

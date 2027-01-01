@@ -6,6 +6,7 @@ import filecmp
 import os
 import shutil
 from contextlib import suppress
+from operator import attrgetter
 from pathlib import Path
 
 
@@ -24,7 +25,7 @@ class TrashSession:
         """The folders of all sessions, the latest one last: their names are timestamps."""
         caches = [Path(os.path.expanduser(f"~/.cache/{name}/trash")) for name in cls.CACHES]
         found = (folder for cache in caches if cache.is_dir() for folder in cache.iterdir() if folder.is_dir())
-        return sorted(found, key=lambda folder: folder.name)
+        return sorted(found, key=attrgetter("name"))
 
     def is_empty(self) -> bool:
         kept = (path for path in self.folder.rglob("*") if path.is_file() or path.is_symlink())

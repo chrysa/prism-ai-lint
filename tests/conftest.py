@@ -277,14 +277,14 @@ def sec_box(tmp_path, monkeypatch):
     def make_repo(files: dict[str, str], name: str = "repo") -> Path:
         return _make_git_repo(tmp_path / name, files)
 
-    def run(*args: str, stdin: str | None = None, timeout: float = 120):
+    def run(*args: str, stdin: str | None = None, timeout: float = 120, cwd: Path | None = None):
         proc = subprocess.run(
             _cli_command(*args),
             capture_output=True,
             text=True,
             input=stdin,
             env={**os.environ, **env_vars},
-            cwd=str(home),
+            cwd=str(cwd or home),
             timeout=timeout,
             check=False,
         )

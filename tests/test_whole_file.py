@@ -79,9 +79,10 @@ def test_a_stop_by_the_user_leaves_the_file_whole(review, monkeypatch):
 
 
 def test_a_shorter_text_replaces_all_of_the_old_one_in_the_same_file(review):
-    """A hard link and the mode of the file stay: it is not replaced by another one."""
-    box = review({"CLAUDE.md": OLD})
-    place, other_name = box.repo / "CLAUDE.md", box.repo / "other.md"
+    """A hard link that the user made, and the mode of the file, stay: it is not replaced by another one."""
+    box = review({"README.md": "x\n"})
+    place, other_name = box.cfg / "CLAUDE.md", box.outside / "other.md"
+    place.write_text(OLD)
     place.chmod(0o640)
     os.link(place, other_name)
     box.module._apply_proposal_edits({place: (OLD, "short\n")}, box.restore)
