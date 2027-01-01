@@ -18,7 +18,10 @@ changed twice did not come back. A folder name with a quote ran as a command in 
 
 A scanned repository can be hostile, so it decides nothing about the files of the user. A link that it ships must not
 lead out of it, for `--fix` as for `-i` (`WriteScope`): the config dir of the user is a write root too, and a linked
-`.claude` had it rewritten. Its policy file counts for that repository only; the review reads the thresholds, models and
+`.claude` had it rewritten. The links on a path are followed one by one, because the user can link, or clone, a repository
+that ships the next link. `Report.repairs_of` notes the repository of each repair and the gate keeps it there, so a
+marketplace source, a hook command or `core.hooksPath` that names another folder gets a finding, not a write. Its policy
+file counts for that repository only; the review reads the thresholds, models and
 marketplace name for the files of the user from `--policy`, from a scanned home or config folder, else from the built-in
 defaults (`policy_for`). **Cost:** a link from one scanned repository into another one is refused too. **Reverse when:**
 never for the checks; the marketplace part can go once Claude Code offers its own way to park skills and agents.

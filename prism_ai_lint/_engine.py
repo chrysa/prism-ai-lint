@@ -1664,8 +1664,9 @@ def check_helpers(settings: dict, base: Path, path: Path, rep: Report, scope: st
         if not script.exists():
             rep.add("error", "HELPER_SCRIPT", path, f"{key}: script not found: {script}")
         elif not os.access(script, os.X_OK) and script not in rep.chmods:
-            rep.add("warn", "HELPER_SCRIPT", path, f"{key}: {script} is not executable", True)
-            rep.chmods.append(script)
+            _HOOKS.make_executable(
+                script, base, scope, rep, ("HELPER_SCRIPT", path, f"{key}: {script} is not executable")
+            )
 
 
 def check_plugin_settings(settings: dict, path: Path, rep: Report, scope: str) -> None:
@@ -1907,16 +1908,15 @@ def check_marketplace(root: Path, rep: Report, policy: dict) -> None:  # noqa: C
         names.add(p["name"])
         src = p["source"]
         if isinstance(src, str) and src.startswith("./"):
-            target = (root / src).resolve()
-            if not target.exists():
-                rep.add(
-                    "error",
-                    "MARKETPLACE",
-                    mf,
-                    f"plugins[{p['name']}]: source {src!r} does not exist",
-                )
+            target = root / src
+            if not WriteScope.is_within(target, root):
+                why = "leads outside the marketplace folder; not read"
+            elif not target.exists():
+                why = "does not exist"
             else:
-                check_plugin_dir(target, rep, policy)
+                check_plugin_dir(target.resolve(), rep, policy)
+                continue
+            rep.add("error", "MARKETPLACE", mf, f"plugins[{p['name']}]: source {src!r} {why}")
 
 
 def check_output_styles(root: Path, rep: Report) -> None:
@@ -5412,8 +5412,11 @@ def check_attribution(repo: Path, policy: dict, rep: Report, history: bool) -> N
             "existing commit-msg hook without attribution stripping",
         )
     elif pol["install_commit_msg_hook"]:
-        rep.add("warn", "ATTR_HOOK_MISSING", repo, "no commit-msg guard stripping attribution", True)
-        rep.new_files[hook] = (COMMIT_MSG_HOOK, 0o755)
+        own = WriteScope.is_within(hook, repo)  # core.hooksPath can name any folder
+        where = "" if own else f"; git takes the hooks from {hook.parent}, outside this repository: add it by hand"
+        rep.add("warn", "ATTR_HOOK_MISSING", repo, f"no commit-msg guard stripping attribution{where}", own)
+        if own:
+            rep.new_files[hook] = (COMMIT_MSG_HOOK, 0o755)
 
 
 # --------------------------------------------------------------------------- #
@@ -5469,10 +5472,9 @@ def scaffold_security(repo: Path, policy: dict, rep: Report) -> None:
             for _event, script in _settings_hook_scripts(settings, repo):
                 if script in seen or script.exists() or not script.name.endswith(".sh"):
                     continue
-                # Scaffold only into a safe location: inside the scanned repo, or
-                # under the user config dir (a project may legitimately reference a
-                # user-global hook). Never write to an arbitrary absolute path.
-                if not (_is_within(script, repo) or _is_within(script, config_dir())):
+                # Scaffold only inside the scanned repo. A project may reference a hook of
+                # the user, but it does not create one (D-058): HOOK_MISSING_SCRIPT names it.
+                if not _is_within(script, repo):
                     continue
                 seen.add(script)
                 # Only a pre-compact-style hook has a safe generic body; others
@@ -5829,24 +5831,27 @@ def run_lint(repos: list[Path], policy: dict, args: argparse.Namespace, history:
     DuplicateFinder.check(user_roots, project_roots, rep)
     rep.proposals = compute_proposals(user_roots + project_roots, repos, policy)
     for r in repos:
-        check_token_levers(r, policy, rep)
-        _CLAUDE_FILES.check_repo(r, rep)
-        _APE_HOOK.check_repo(r, rep)
-        _OTHER_TOOLS.check_repo(r, rep)
-        _SURFACES.check_repo(r, rep)
-        check_scopes(r, policy, rep)
+        with rep.repairs_of(r):
+            check_token_levers(r, policy, rep)
+            _CLAUDE_FILES.check_repo(r, rep)
+            _APE_HOOK.check_repo(r, rep)
+            _OTHER_TOOLS.check_repo(r, rep)
+            _SURFACES.check_repo(r, rep)
+            check_scopes(r, policy, rep)
     if getattr(args, "generate", False):
         if args.user or args.user_only:
             generate_user(policy, rep)
         for r in repos:
             if (r / ".git").exists():
-                generate_project(r, policy, rep)
+                with rep.repairs_of(r):
+                    generate_project(r, policy, rep)
             else:
                 log(1, f"{r}: not a git repository, nothing generated")
     for n, r in enumerate(repos, 1):
         progress(n - 1, len(repos), r.name, phase)
         t0, before = time.perf_counter(), len(rep.findings)
-        lint_repo(r, policy, rep, history, user_text)
+        with rep.repairs_of(r):
+            lint_repo(r, policy, rep, history, user_text)
         log(1, f"{r}: {len(rep.findings) - before} finding(s) in {time.perf_counter() - t0:.2f}s")
     check_portfolio(repos, policy, rep)
     progress(len(repos), len(repos), "done", phase)
@@ -7150,7 +7155,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0911, PLR0912,
                 1,
                 f"fix pass {n}: {len(current.edits) + len(current.new_files) + len(current.chmods)} change(s)",
             )
-            where, done, failed = apply(current, roots=write_roots(repos))
+            where, done, failed = apply(current, roots=write_roots(repos) if args.user or args.user_only else repos)
             applied.extend(done)
             failures.extend(failed)
             if where:

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
 
 from prism_ai_lint._markup import frontmatter_block
 from prism_ai_lint._runtime import config_dir, read_text
+from prism_ai_lint.link_steps import LinkSteps
 
 
 class DuplicateAdvice:
@@ -18,7 +19,6 @@ class DuplicateAdvice:
     HOLDERS = ("", ".claude", ".agents", ".codex")  # where a scanned root has its folders of items
     FOLDERS = ("skills", "agents", "commands")
     KINDS = ("skill", "agent", "command")
-    MAX_LINKS = 40  # on one path, as the system does: more is a loop
 
     def __init__(self, roots: Iterable[Path] = ()) -> None:
         self.roots = list(roots)
@@ -142,7 +142,7 @@ class DuplicateAdvice:
         while going:
             stay = [m["file"] for i, m in enumerate(members) if i not in going]
             stay += [link for link in self.links if not self._inside(link.parent.resolve() / link.name, going)]
-            needed = {i for path in stay for step in self._steps(path) for i in self._inside(step, going)}
+            needed = {i for path in stay for step in LinkSteps.of(path) for i in self._inside(step, going)}
             if not needed:
                 break
             going = {i: place for i, place in going.items() if i not in needed}
@@ -161,19 +161,3 @@ class DuplicateAdvice:
             for base, folders, files in os.walk(top):  # nothing when top does not exist
                 found += [path for name in (*folders, *files) if (path := Path(base, name)).is_symlink()]
         return found
-
-    @classmethod
-    def _steps(cls, path: Path) -> Iterator[Path]:
-        """Each link that opening path goes through, where it really is, then the place where path ends."""
-        here, left = Path(path.absolute().anchor), [*reversed(path.absolute().parts[1:])]
-        followed = 0
-        while left:
-            part = left.pop()
-            here = here.parent if part == ".." else here / part
-            if followed < cls.MAX_LINKS and here.is_symlink():
-                yield here
-                followed += 1
-                target = here.readlink()
-                here = Path(target.anchor) if target.is_absolute() else here.parent
-                left += reversed(target.parts[1:] if target.is_absolute() else target.parts)
-        yield here

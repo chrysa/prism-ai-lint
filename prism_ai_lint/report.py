@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -69,6 +70,7 @@ class Report:
     new_files: dict[Path, tuple[str, int]] = field(default_factory=dict)
     chmods: list[Path] = field(default_factory=list)
     moves: list[tuple[Path, Path]] = field(default_factory=list)
+    owners: dict[Path, Path] = field(default_factory=dict)  # place of a repair -> the repository it is made for
     seen: set = field(default_factory=set)
     budget: dict = field(default_factory=dict)
     stats: dict = field(default_factory=dict)
@@ -90,6 +92,18 @@ class Report:
         level = _severity_overrides_provider().get(code, level)
         self.findings.append(Finding(level, code, printable(str(path)), printable(msg), fixable))
         _log_fn(3, f"finding {level}:{code} @ {path}")
+
+    @contextmanager
+    def repairs_of(self, repo: Path) -> Iterator[None]:
+        """What is registered meanwhile is a repair of repo: FixApplier writes none of it outside of repo."""
+        before = self._places()
+        try:
+            yield
+        finally:
+            self.owners |= dict.fromkeys(self._places() - before, repo)
+
+    def _places(self) -> set[Path]:
+        return {*self.edits, *self.new_files, *self.chmods, *(place for move in self.moves for place in move)}
 
     def count(self, level: str) -> int:
         return sum(1 for f in self.findings if f.level == level)

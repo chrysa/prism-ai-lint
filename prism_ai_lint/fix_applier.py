@@ -18,6 +18,7 @@ class FixApplier:
     (SEC-01) or a file that changed since the scan (SEC-02) is left untouched and reported as a failure;
     every target is backed up first."""
 
+    INSTRUCTIONS = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
     BACKUP_DIR_MODE = 0o700  # backups may hold secrets copied from the scanned config: owner only (SEC-07)
 
     def __init__(self, rep: Report, roots: list[Path], change_log: list[tuple[str, str, str]]) -> None:
@@ -30,7 +31,7 @@ class FixApplier:
 
     def run(self) -> tuple[Path | None, list[str], list[tuple[str, str]]]:
         targets = [*self.rep.edits, *self.rep.new_files, *(src for src, _ in self.rep.moves)]
-        in_scope = [p for p in targets if WriteScope.refusal(p, self.roots) is None]  # the others are never written
+        in_scope = [p for p in targets if self._out_of_scope(p) is None]  # the others are never written
         where = self.backup(in_scope, self.not_backed_up) if targets else None
         self._moves()
         if where:
@@ -76,13 +77,26 @@ class FixApplier:
             return "the file can not be read back (not valid UTF-8, too large or not a regular file); left untouched"
         return "the file changed since the scan; left untouched" if (current or "") != old else None
 
+    def _out_of_scope(self, path: Path) -> str | None:
+        return WriteScope.refusal(path, self.roots, self.rep.owners.get(path))
+
+    @classmethod
+    def _other_kind(cls, path: Path) -> str | None:
+        """Why path is a link to another kind of file than its name says: a skill header in settings.json would make
+        its deny rules unreadable."""
+        real = path.resolve()
+        same = path.suffix.lower() == real.suffix.lower()
+        if same and (path.name in cls.INSTRUCTIONS or real.name not in cls.INSTRUCTIONS):
+            return None
+        return f"it is a link to {real}, a file of another kind; not written"
+
     def _refused(self, what: str, paths: tuple[Path, ...], old: str | None = None) -> bool:
         """Record why paths[0] must not be touched and return True, else False: one of paths leaves
         the roots (SEC-01), or, for an edit (old given), the file changed since the scan (SEC-02)."""
-        why = next((r for p in paths if (r := WriteScope.refusal(p, self.roots))), None)
+        why = next((r for p in paths if (r := self._out_of_scope(p))), None)
         why = why or self.not_backed_up.get(paths[0])
         if why is None and old is not None:
-            why = self.changed_since(paths[0], old)
+            why = self._other_kind(paths[0]) or self.changed_since(paths[0], old)
         if why is None:
             return False
         self.failures.append((str(paths[0]), f"{what} refused: {why}"))
